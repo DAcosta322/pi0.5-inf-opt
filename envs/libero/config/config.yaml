@@ -1,0 +1,5 @@
+benchmark_root: /users/d2acosta/Projects/pi0.5/third_party/openpi/third_party/libero/libero/libero
+bddl_files: /users/d2acosta/Projects/pi0.5/third_party/openpi/third_party/libero/libero/libero/bddl_files
+init_states: /users/d2acosta/Projects/pi0.5/third_party/openpi/third_party/libero/libero/libero/init_files
+datasets: /users/d2acosta/Projects/pi0.5/envs/libero/datasets
+assets: /users/d2acosta/Projects/pi0.5/third_party/openpi/third_party/libero/libero/libero/assets

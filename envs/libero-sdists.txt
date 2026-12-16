@@ -1,0 +1,5 @@
+# Pure-Python packages that LIBERO imports and that exist only as sdists on PyPI (setup.py read: plain setuptools).
+# Installed with --no-deps; their declared deps (pytest numpy networkx jupytext / numpy cloudpickle importlib_metadata
+# gym_notices) are pinned in envs/libero-requirements.txt.
+bddl @ https://files.pythonhosted.org/packages/5c/37/0211f82891a9f14efcfd2b2096f8d9e4351398ad637fdd1ee59cfc580b0e/bddl-1.0.1.tar.gz#sha256=1fa4e6e5050b93888ff6fd8455c39bfb29d3864ce06b4c37c0f781f513a2ae26
+gym @ https://files.pythonhosted.org/packages/1c/5c/e5c14f3474e91038a51ec794350c7af9635a2faf3873c85989bf9dd127ce/gym-0.25.2.tar.gz#sha256=c8323f4c6f37363710b519742a0094316deddc9d8fc9e3f6deac08d6da47150c

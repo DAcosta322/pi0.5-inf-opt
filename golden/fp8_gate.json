@@ -1,0 +1,25 @@
+{
+ "frames": 76,
+ "seeds": 4,
+ "mean_rel_l2_cand_vs_ref": 0.04112,
+ "max_rel_l2_cand_vs_ref": 0.37421,
+ "mean_seed_spread_ref": 0.33356,
+ "checks": {
+  "error_vs_spread": {
+   "value": 0.1233,
+   "threshold": "<= 0.25",
+   "pass": true
+  },
+  "min_cosine": {
+   "value": 0.92734,
+   "threshold": ">= 0.99",
+   "pass": false
+  },
+  "gripper_agreement": {
+   "value": 0.9934,
+   "threshold": ">= 0.99",
+   "pass": true
+  }
+ },
+ "PASS": false
+}

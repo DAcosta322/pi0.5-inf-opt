@@ -1,0 +1,7 @@
+# Same vLLM 0.31.0 cu129 wheel (sha-pinned) as WeMM-Video/patch/vllm/0.31.0, without the audio extra.
+vllm @ https://github.com/vllm-project/vllm/releases/download/v0.31.0/vllm-0.31.0+cu129-cp38-abi3-manylinux_2_28_x86_64.whl#sha256=5176ab746f4e736c4a354a11d0620abf0a941de287cad937ac34039293ca6f5f
+Pillow>=10
+sentencepiece>=0.2
+msgpack>=1.0
+websockets>=12
+pytest>=8

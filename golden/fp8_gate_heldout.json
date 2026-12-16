@@ -1,0 +1,29 @@
+{
+ "frames": 108,
+ "encode_p50_ms": {
+  "ref": 27.37,
+  "cand": 24.02
+ },
+ "seeds": 4,
+ "mean_rel_l2_cand_vs_ref": 0.05357,
+ "max_rel_l2_cand_vs_ref": 0.39741,
+ "mean_seed_spread_ref": 0.4922,
+ "checks": {
+  "error_vs_spread": {
+   "value": 0.1088,
+   "threshold": "<= 0.25",
+   "pass": true
+  },
+  "min_cosine": {
+   "value": 0.91854,
+   "threshold": ">= 0.99",
+   "pass": false
+  },
+  "gripper_agreement": {
+   "value": 0.996,
+   "threshold": ">= 0.99",
+   "pass": true
+  }
+ },
+ "PASS": false
+}

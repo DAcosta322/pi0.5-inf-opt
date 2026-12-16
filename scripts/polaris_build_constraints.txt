@@ -1,0 +1,3 @@
+# Build constraints for scripts/setup_polaris.sh (uv pip install --build-constraints): flatdict 4.0.1's setup.py
+# imports pkg_resources, which setuptools removed in version 81. PolaRiS's uv.lock itself pins setuptools 80.9.0.
+setuptools<81

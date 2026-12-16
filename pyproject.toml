@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pi05-vllm"
+version = "0.1.0"
+description = "Physical Intelligence pi0.5 (openpi) vision-language-action model as a vLLM 0.31 out-of-tree plugin"
+requires-python = ">=3.12,<3.13"
+# vLLM and its CUDA stack are pinned in envs/vllm031-*.txt (sha-pinned cu129 wheel); see scripts/setup_envs.sh.
+dependencies = []
+
+[project.entry-points."vllm.general_plugins"]
+pi05 = "pi05_vllm:register"
+
+[project.entry-points."vllm.io_processor_plugins"]
+pi05_droid = "pi05_vllm.io_processor:io_processor_qualname"
+
+[tool.setuptools.packages.find]
+include = ["pi05_vllm*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: needs a CUDA GPU (run under srun)",
+    "reference: needs golden reference outputs from the openpi environment",
+]
