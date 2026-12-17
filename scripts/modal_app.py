@@ -17,7 +17,9 @@ How a job runs:
   scripts' own-path lookups land beside the data), with data/, checkpoints/ and results/ linked to the volume pi05-vol
   (the project's layout at its root) and .cache/ to a cache per container type on the volume.
 - A step commits the volume every 2 minutes and when it ends; the orchestrator commits before each step and reloads
-  after it, so the job script sees what its steps wrote, as on one machine.
+  after it, so the job script sees what its steps wrote, as on one machine. Each step also reloads the volume when it
+  starts: a fresh container can mount it as of a moment before the previous step's last commit (2026-12-16: a merge
+  and a scoring step missed files written seconds earlier).
 - GPU containers are preemptible, and Modal reruns a preempted call from the start: a rerun
   pi05_train.train_distill step continues from its last save (--resume), and its log gains a line saying so; other
   steps start over.
@@ -143,17 +145,30 @@ def setup_root(kind: str) -> None:
 
 
 def _resume(cmd: list[str]) -> tuple[list[str], str]:
-    """A rerun of a preempted step: pi05_train.train_distill continues from its last save, if any."""
+    """A rerun of a preempted step: pi05_train.train_distill continues from its last save, if any. The save replaces
+    an --init-adapter start (the trainer refuses both at once)."""
     if "pi05_train.train_distill" not in cmd or "--resume" in cmd or "--out" not in cmd or "--export-only" in cmd:
         return cmd, ""
     mode = cmd[cmd.index("--mode") + 1] if "--mode" in cmd else ""
     ck = pathlib.Path(WORK) / cmd[cmd.index("--out") + 1] / ("adapter.pt" if mode == "lora" else "student.pt")
-    return (cmd + ["--resume", str(ck)], str(ck)) if ck.exists() else (cmd, "")
+    if not ck.exists():
+        return cmd, ""
+    if "--init-adapter" in cmd:
+        i = cmd.index("--init-adapter")
+        cmd = cmd[:i] + cmd[i + 2:]
+    return cmd + ["--resume", str(ck)], str(ck)
 
 
 def _step(req: dict, kind: str) -> int:
     """Run one job step (scripts/modal_dispatch.py's request) in the project root; returns its exit status."""
     setup_root(kind)
+    for k in range(5):  # the latest commit, not the version this container mounted (module docstring)
+        try:
+            vol.reload()
+            break
+        except Exception as e:  # reload fails while files on the volume are open; nothing is open yet
+            print(f"volume reload failed ({type(e).__name__}: {e}), retrying", flush=True)
+            time.sleep(2 * (k + 1))
     marks = pathlib.Path(WORK) / "results/logs/.modal_steps"
     marks.mkdir(parents=True, exist_ok=True)
     mark = marks / req["id"]

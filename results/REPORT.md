@@ -578,6 +578,1244 @@ installs `.venv`'s exact packages.
 - **Saved paths:** artifacts made on Slurm store absolute paths of its project root. `pi05_vllm/quant_apply.py`
   resolves a missing one inside the current root, and containers link the old root to theirs.
 
+## Trained add-ons, round 3, and round 3 on the engine (Modal, 2026-12-15 and 16)
+
+Jobs `t3e`, `t3h`, `d2a`, `d2k`, `s2`, `a2`, `a3` and `l1m`. Training ran on a B200, everything else on the RTX
+PRO 6000. R1 values are one-sided 95% bounds, clean / perturbed frames (limits: energy mean 0.03, out-of-cloud
+excess 3 points, shift 0.05, spread 0.95-1.05). Latency is p50 over 1,000 calls; each job re-measured H2 alongside
+(8.66, 9.05 and 8.77 ms in t3e, t3h and d2k), so compare within a job.
+
+**Engine variants of H2 and C4 (no training).**
+
+| arm | p50 ms | energy mean | out-of-cloud | largest shift | spread | R1 |
+|---|---|---|---|---|---|---|
+| H2 with the head in bf16 (`head_dtype=bf16`) | 8.58 | 0.0106 / 0.0092 | +1.72 / +1.13 | 0.041 / 0.034 | 0.968 / 0.961 | **pass** |
+| H2 with FP8 expert attention (`weights=q1vb`) | 8.68 | 0.0106 / 0.0092 | +1.77 / +1.13 | 0.042 / 0.035 | 0.968 / 0.961 | **pass** |
+| H2 with the image rows frozen after layer 15 (`freeze=img:15`) | 8.53 | 0.0120 / 0.0114 | +2.15 / +2.08 | 0.043 / **0.105** | 0.974 / 0.969 | fail |
+| H2, `freeze=img:14` | 8.38 | **0.041** / **0.041** | **+11.4** / **+10.2** | **0.101** / **0.273** | **1.075** / 1.046 | fail |
+| H2 with int4 expert weights (`weights=q1v4e`) | 8.97 | 0.0116 / 0.0107 | +2.19 / +1.84 | **0.066** / **0.070** | 0.973 / 0.967 | fail |
+| H2 with all three (`q1v4e`, bf16 head, `img:15`) | 8.77 | 0.0136 / 0.0132 | +2.85 / +2.73 | **0.076** / **0.121** | 0.977 / 0.974 | fail |
+| C4 with int4 expert weights | 10.13 | 0.0114 / 0.0110 | -3.30 / -3.17 | **0.069** / **0.070** | **0.827** / **0.829** | fail |
+| C4, `freeze=img:15` | 9.34 | 0.0125 / 0.0152 | -2.94 / -2.59 | **0.072** / **0.162** | **0.827** / **0.829** | fail |
+
+- The bf16 head and FP8 expert attention pass with H2's own statistics; neither saves measurable time (H2: 8.66 ms in the
+  same job). int4 expert weights are slower than FP8 at 192 rows and shift the mean.
+- Freezing image rows: one layer (`img:15`) fails only the perturbed shift; two layers (`img:14`) fail everywhere.
+  C4's failures on spread are those of C4's own 4-step schedule (R1 allows 0.80-1.05 for step reduction).
+
+**Distilled models.**
+
+| model | what is trained | p50 ms (arm) | energy mean | out-of-cloud | spread | R1 |
+|---|---|---|---|---|---|---|
+| `a1_k1` (d2) | LoRA r32 on the expert, one Euler pass onto the teacher's 10-step samples | 7.98 (FP8, 1 pass) | 0.0159 / 0.0122 | **+8.13** / **+5.52** | **1.088** / **1.065** | fail |
+| `t1d_k1` (t3) | one-pass sampler head on H2's prefix | 8.45 | 0.0289 / 0.0236 | **+6.45** / **+4.63** | 0.953 / 0.958 | fail (shift 0.052 clean) |
+| `a1_pool` (d1), deployable | LoRA r32 on SigLIP, Gemma, expert; 128 pooled image tokens | about 7.45 (C4 schedule) | **0.0444** / **0.0395** | +0.21 / +0.83 | **0.880** / **0.876** | fail (shift) |
+| `a1_pool`, bf16 at noise 0.96 (a2) | the same weights; noise scale fitted on dev frames | - | **0.0345** / 0.0301 | **+3.49** / **+3.84** | 1.015 / 1.010 | fail (shift 0.054 / 0.074) |
+| `a1_pp` (d1) | `a1_pool` with proportional attention | - | **0.0375** / **0.0347** (bf16) | **+7.36** / **+7.63** | **1.075** / **1.063** | fail |
+| `a1_merge6` (d1) | `a1_pool` with SigLIP token merging after layer 6 | - | **0.0555** / **0.0506** (bf16) | **+10.4** / **+10.4** | **1.099** / **1.079** | fail |
+| `a3_r64` (a3) | `a1_pool` at rank 64, 240 min on the B200 (71,814 steps) | 7.45 | **0.0439** / **0.0386** (bf16) | **+10.9** / **+10.5** | **1.151** / **1.122** | fail |
+| `a5_r32` (a5), deployable | `a1_pool`'s recipe, 240 min on the B200 at lr 1e-4 (45,151 steps) | 7.40 (C4 schedule) | **0.0422** / **0.0345** | -0.34 / -0.12 | 0.864 / 0.869 | fail (shift 0.052 / 0.060) |
+| `a5_r32`, bf16 with 10 steps | the same weights | - | **0.0303** / 0.0244 | **+4.80** / **+5.02** | 1.046 / 1.047 | fail (shift 0.041 / 0.060) |
+| `a5_pk1` (a5) | 128 pooled tokens and one pass, LoRA r32 on all three towers, old energy loss (56,197 steps) | 6.05 (FP8, 1 pass) | **0.0537** / **0.0448** | **+19.5** / **+16.2** | **1.165** / **1.135** | fail (shift 0.073 / 0.098) |
+| `w1` (s2) | full-depth student, Gemma MLPs halved to 8,192, pooled tokens, SigLIP merge after layer 6 | 5.87 | **0.258** / **0.209** (bf16) | **+81.9** / **+67.4** | **1.556** / **1.347** | fail |
+
+- **`a1_k1`** is the most accurate distilled model (energy bound 0.014-0.016, half of `a1_pool`'s) and fails only
+  on dispersion: its samples are 7-9% too wide, so too many fall outside the reference cloud.
+- **Noise fit for `a1_k1` (job a4):** dev frames chose 0.93 (spread 1.00 / 0.98, out-of-cloud bound +2.93).
+  - On the test frames, the spread was fixed: 0.999 / 0.977 deployable, 0.995 / 0.975 bf16. The energy stayed
+    0.017 / 0.013.
+  - Out-of-cloud fell to +3.44 / +1.22 deployable, still over the limit on clean frames. The bf16 arm reached +2.96.
+  - **The gripper shifted:** its mean moved from -0.003 to -0.080 on perturbed frames (bound 0.100 against 0.05). The
+    joints stayed within 0.048, so both arms fail on shift.
+  - The dev frames showed the cause before the test run: the gripper's perturbed shift bound rose steadily from
+    0.047 at noise 1 to 0.097 at 0.90, while the joints' moved by 0.007.
+  - With one trained pass, a smaller start moves the near-binary gripper command between its modes rather than
+    narrowing it. Job a4b repeats the fit with the gripper's noise unscaled (`noisekeep=7`).
+- **Joints-only fit (job a4b, `noisekeep=7`):** dev frames chose 0.90, the only scale with out-of-cloud at most 3
+  and spread in range.
+  - On the test frames both arms pass every row on clean frames. Deployable: energy 0.0177, out-of-cloud +2.61,
+    spread 0.978, largest shift 0.050.
+  - Perturbed frames still fail the shift row: the gripper moved by -0.070 (bound 0.090), the joints by up to 0.052.
+  - The gripper shifts even with its own noise unscaled: with one pass, the joints' noise scale moves it too.
+- **The noise lever is exhausted for `a1_k1`.** R1's test frames have now scored three variants of it, so a later
+  pass by a fourth would need the closed-loop check before it counts. Jobs a6e and a6r instead address the
+  dispersion in training.
+- **Retraining did not narrow it (jobs a6e and a6r, 120 minutes each on a B200, deployable arms):**
+
+  | model | change from `a1_k1` | p50 ms | energy mean | out-of-cloud | spread | R1 |
+  |---|---|---|---|---|---|---|
+  | `a6_e3` | energy weight 0.3 instead of 0.1 | 8.25 | 0.0163 / 0.0124 | **+9.60** / **+6.75** | **1.114** / **1.090** | fail |
+  | `a6_r64` | rank 64 at lr 1e-4 | 7.95 | 0.0160 / 0.0121 | **+8.43** / **+5.58** | **1.091** / **1.067** | fail |
+
+  The same one-pass layout measures 7.84-8.25 ms p50 across jobs, because export merges the adapter into the
+  weights and the compute is identical.
+- **The cause was a bias in the training loss.**
+  - The endpoint objective's energy term (`train_distill.energy_distance`) compared each model sample with all 8 of
+    the frame's cached teacher samples, including the one from its own noise.
+  - That matched pair is not an independent draw. It made the cross term about 12% too low, while the repulsion
+    term between the model's own samples stayed unbiased.
+  - At the teacher's own samples, the loss therefore had a net outward gradient, which the MSE term only partly
+    held back.
+  - The prediction fits the data: a higher energy weight gave wider samples (1.085 at 0.1, 1.110 at 0.3), and more
+    rank did not help.
+  - R1 itself is unaffected: `scripts/dist_gate.py` already skips matched pairs, and its arms use independent
+    noises. The trainer's dev energy coefficient also skipped them.
+- **Fixed on 2026-12-16:** the cross term now leaves out each sample's own pair.
+  - On 4,000 Gaussian frames, the old loss averaged -0.56 at the paired solution with an outward gradient; the
+    fixed one averages 0.005 with no outward gradient (`tests/test_cpu.py`).
+  - Every one-pass adapter so far was trained with the biased loss. Job a8 retrains `a1_k1`'s recipe with the fix,
+    at energy weights 0.1 and 0.3.
+- **The fix works on the spread, not yet on R1 (job a8, deployable arms, clean / perturbed):**
+  - `a8_k1` (weight 0.1): 8.16 ms; energy 0.0169 / 0.0128, spread 0.997 / 0.982, largest shift 0.041 / 0.043,
+    out-of-cloud **+3.86** / +2.00. It fails only clean out-of-cloud (limit +3).
+  - `a8_e3` (weight 0.3): 7.92 ms; energy 0.0172 / 0.0130, spread 1.006 / 0.988, out-of-cloud **+5.08** / +2.77.
+  - The bf16 arms are close: `a8_k1` +3.65, `a8_e3` +4.88. The energy weight no longer widens the samples.
+  - **Where `a8_k1`'s out-of-cloud excess comes from** (deployable, clean, point +3.36). Each check replaces part of its
+    samples with the null arm's samples for the same noises; the statistic is R1's:
+    - its gripper replaced: +2.77, so the gripper adds about 0.6;
+    - each frame's mean offset removed: +2.16, so mean offsets add about 1.2;
+    - its spread matched per coordinate: +3.36, so the spread adds nothing.
+    - The rest is the shape of the joints' per-frame distributions. Its samples are smoother along the horizon than
+      the reference's, not noisier.
+    - Excess is spread over many frames: the median frame has 7.8% of samples outside against the null's 6.2%, and
+      4.9% of frames have more than a quarter outside.
+- **A second R1 test set (job r1t2, 2026-12-16):** R1's test frames have now scored eight variants of the one-pass
+  expert adapter, so a pass among them would be selected on those frames.
+  - `data/droid101_test2.npz` holds 4 frames per episode from DROID 1.0.1 shards 128, 641, 1151 and 1664, which no
+    other split uses. It has R1's own ref and null arms (`results/r1_test2`).
+  - From now on such a pass counts only once it also passes there, with the same thresholds
+    (`R1_REF_DIR=results/r1_test2 bash bench/score_r1_dir.sh <dir>`).
+  - H2 is scored there too, as a check that a known pass still passes.
+  - The set: 532 frames from 133 episodes. R1 uses the first 512 (128 episodes, as on the original test frames).
+  - **H2 fails it narrowly, on the clean shift row only** (job r1t2): joint 6's bound is 0.051 against 0.05 (point
+    0.037). Every other row passes: energy 0.0118 / 0.0089, out-of-cloud +1.40 / +0.64, spread 0.962 / 0.964, perturbed
+    shift 0.043.
+  - On the original test frames H2's joint 6 had point 0.019 (bound 0.031), and joint 2 moved from 0.012 to 0.031.
+    Its small systematic shift depends on the scenes. Each set draws its episodes from 4 shards, and R1's episode
+    bootstrap does not cover variation between sets of shards, so a verdict within about 0.01 of the shift limit
+    is not robust.
+  - H2 passed the gate fixed in advance on the original frames; this result is reported beside it, not in place of it.
+- **`a8_k1` with a noise fit passes R1 on the test frames, provisionally** (job p_nf_a8k1; dev frames chose
+  `noise=0.98,noisekeep=7`):
+  - Deployable arm, clean / perturbed: shift 0.042 / 0.044, energy 0.0174 / 0.0133, out-of-cloud +2.85 / +1.08,
+    spread 0.977 / 0.962. The bf16 arm passes too.
+  - On the dev frames the same arm misses the shift row (0.054 against 0.05; 0.052 without the fit).
+  - Rule fixed before scoring the second test set (job r1t2b): the pass counts only if the deployable arm passes every
+    R1 row on both subsets there, against `results/r1_test2`. This arm is scored on that set once.
+  - **Not confirmed on the second test set** (job r1t2b, `results/r1_test2_a8_k1n`):
+    - Deployable arm, clean / perturbed: largest shift **0.061** (joint 7) / 0.044; energy 0.0175 / 0.0143;
+      out-of-cloud **+3.24** / +2.44; spread 0.970 / 0.959.
+    - bf16 arm: shift **0.060** / 0.036, out-of-cloud +2.97 / +2.16.
+    - Clean frames fail the shift row, and the deployable arm fails out-of-cloud as well. Perturbed frames pass.
+      The dev frames had warned of the shift (0.054).
+    - So no one-pass adapter passes R1 yet. H2 also misses this set's clean shift row narrowly (above).
+- **`a8_k1`'s shift is systematic** (shift points of its deployable arm, clean frames; perturbed frames agree in sign):
+
+  | frame set | j1 | j3 | j4 | j5 | j6 | j7 |
+  |---|---|---|---|---|---|---|
+  | dev | +0.000 | +0.011 | +0.010 | -0.013 | +0.033 | +0.038 |
+  | test | -0.019 | +0.023 | +0.017 | -0.020 | +0.015 | +0.022 |
+  | second test set (noise fit) | -0.015 | +0.016 | +0.015 | -0.022 | +0.022 | +0.046 |
+
+  - `scripts/bias_correct.py` removes it: one pass is exactly `x = noise - v`, so the mean (`a8_k1` - null) joint
+    offset on the dev frames, folded into `expert.action_out_proj.bias`, moves every sample back by that amount.
+    `checkpoints/a8_k1b` differs from `a8_k1` only in that bias and reuses its FP8 artifact.
+  - **A third test set** (`data/droid101_test3.npz`, `scripts/merge_frames.py`) takes 8 episodes from each of 16
+    shards no other split uses (64, 192, ..., 1984), so R1's 128 episodes span 16 shards instead of 3-4.
+  - **Rule, fixed before any of its frames is scored (job a8b):** dev frames pick `a8_k1b`'s arm (unscaled, or
+    `noise=0.98,noisekeep=7`, by `bench/pick_noise.py`). That arm passes R1 only if it passes every row on both
+    subsets of the third set, scored once. H2 is scored there too. The same arm on the first two test sets is
+    reported for information.
+  - **Result (jobs a8b and a8b2): `a8_k1b` fails the third set narrowly.**
+    - Dev frames picked `noise=0.98,noisekeep=7`: out-of-cloud +2.56, against +3.58 unscaled.
+    - Third set, clean / perturbed: largest shift 0.034 / **0.053** (joint 4), energy 0.0159 / 0.0115, out-of-cloud
+      +2.59 / +0.54, spread 0.971 / 0.958.
+    - The fit removed joint 7's offset. Joint 4's shift was near zero on the dev frames, so it was left uncorrected,
+      and it is what remains.
+    - For information, the same arm passes R1's original test frames (shift 0.036, out-of-cloud +2.82). It fails
+      the second set's clean out-of-cloud row (+3.30).
+    - **H2 passes the third set:** shift 0.037 / 0.037, energy 0.0102 / 0.0078, out-of-cloud +0.92 / +0.26. It
+      passes two of the three test sets and misses the second by 0.001.
+    - H2 (8.6 ms) therefore stays the fastest configuration that passes R1. The one-pass adapters sit at the
+      limits of the shift and out-of-cloud rows, with energy at half its limit.
+    - In job a8b, two steps ran in containers that did not yet see files their previous step had written, so it
+      was rerun as a8b2. `scripts/modal_app.py` now reloads the volume in every step.
+- **Adapters on the prefix as well (job a10, `a10_kp`) made the one-pass model worse.** It was stopped at 50 of 180
+  minutes. The dev energy coefficient was 0.033 at step 3,000 and 0.037 at 6,000 and 9,000, with shifts up to 0.12.
+  `a8_k1` (expert only) was at 0.023-0.025 at those steps. The learning rate was 2e-4, the default; Gemma's adapters
+  may need a lower one.
+- **a11 (`a11_ak1`, started 2026-12-17 02:13; `bench/a11_job.sh`): `a8_k1` trained on with augmented frames.**
+  - `a8_k1` learned from a cache of clean frames only, and `a8_k1b` failed the third set's perturbed shift row.
+  - Here the teacher's samples are computed on each step's frames. Half of the frames are augmented as openpi trains
+    pi0.5. The trainer gained this for the one-pass objective (`--targets online --objective endpoint`).
+  - Otherwise `a8_k1`'s recipe, from its adapters at lr 1e-4, 110 minutes on a B200.
+  - As for `a8_k1b`, the dev offset is folded into the output bias, and the noise scale is picked on dev frames.
+  - It is judged on a fourth test set: 8 episodes from each of 16 more unused shards (`data/droid101_test4.npz`).
+  - Rule, fixed before any of those frames is scored: the picked arm passes R1 only if it passes every row on both
+    subsets of the fourth set, scored once. H2 is scored there to check the set. The first three sets are reported
+    for information.
+  - **Result (job a11): `a11_ak1b` fails the fourth set, on the clean out-of-cloud row.**
+    - Training ran 25,835 steps in 110 minutes: 63 frames/s against `a8_k1`'s 173, because the teacher samples every
+      step's frames. The dev energy coefficient ended at 0.0150, where `a8_k1` had ended (0.0151).
+    - Dev frames picked `noise=0.98,noisekeep=7` again: out-of-cloud +2.50, against +3.56 unscaled.
+    - Fourth set, clean / perturbed: out-of-cloud **+3.11** (point +2.68) / +1.36, largest shift 0.041 / 0.040,
+      energy 0.0174 / 0.0125, spread 0.972 / 0.961. Every other row passes.
+    - For information, the same arm passes the original test frames. It fails the second set's clean out-of-cloud row
+      (+3.18) and the third set's perturbed joint 4 shift (0.054; `a8_k1b` had 0.053). Augmented training did not
+      move the row it was meant to fix.
+    - **H2 passes the fourth set:** shift 0.049 / 0.036, energy 0.0106 / 0.0085, out-of-cloud +1.11 / +0.32. It
+      passes three of the four test sets and misses the second by 0.001.
+    - `a11_ak1b` takes 7.92 ms p50 (`bench/ladder.py`, 1,000 calls; vision 2.38, prefix 4.87, denoise 0.55 ms),
+      about 0.7 ms less than H2 in other Modal jobs (8.6-8.7 ms).
+    - Neither the bias correction (a8b) nor augmented frames (a11) moved the one-pass adapter off R1's limits: it
+      fails three of the four test sets, each time by a small margin on a different row.
+- **`a1_pool`**: the deployable arm is too narrow (0.88) where the bf16 arm is too wide (1.066). C4's warped 4-step
+  schedule and `noise=1.03` were tuned on the original weights. A noise scale (a2: 0.96, fitted on dev frames) fixes
+  the bf16 arm's spread but not its energy or shift.
+- **Rank 64 is worse than rank 32** at the same learning rate (dev energy coefficient 0.047 against 0.033). Its dev
+  error jumped at step 9,000 and never returned to rank 32's level; job a5 retrains rank 32 for longer at half the rate.
+- **Longer training helps `a1_pool`'s layout only a little (job a5, `a5_r32`).**
+  - 240 minutes at half the rate took the dev energy coefficient from 0.033 to 0.028, flat after step 30,000.
+  - With openpi's 10 steps the bf16 arm reaches the energy limit (bound 0.0303 clean, 0.0244 perturbed). It still
+    fails out-of-cloud (+4.8 / +5.0) and the perturbed shift (0.060).
+  - Under C4's 4-step schedule the energy rises to 0.042 (7.40 ms). That schedule was tuned on the original weights,
+    and the velocity objective trains for no sampler in particular.
+  - With 10 steps its samples are 4.6% too wide, although the velocity objective has no energy term: fit error
+    alone widens them.
+- **`a5_pk1`** (pooled tokens and one pass from scratch, old energy loss) is the widest adapter so far: spread 1.165,
+  energy 0.054, out-of-cloud +19.5, and the largest shifts (0.073 / 0.098). 6.05 ms.
+- **Job a9** starts from `a5_r32`'s adapters and trains them for the deployed sampler with the corrected loss (below):
+  one pass (`a9_pk1`, about 5.8 ms) and two passes (`a9_pk2`, about 6.3 ms), energy weight 0.3, 240 minutes each.
+  - **Both were stopped at about 85 of 240 minutes** (19:05), on their dev curves:
+    - `a9_pk1`: energy coefficient flat at 0.055-0.057 from step 3,000 to 24,000, spread 1.02-1.08, largest shift
+      about 0.1.
+    - `a9_pk2`: rising from 0.043 to 0.051, spread up to 1.11.
+    - Starting from `a5_r32` did no better than `a5_pk1` (0.057). Pooled tokens with one or two trained passes stay
+      at about twice R1's limit, even with the corrected loss.
+- **`w1` did not learn the policy's distribution.** Its dev energy coefficient stayed at 0.26-0.29 from step 0 to
+  step 91,201 while its velocity MSE fell from 0.185 to 0.065, with spread near 1.41. s1 (8 of 18 layers) plateaued at
+  0.28-0.31. Removing a third to half of the weights, by depth or by width, costs about ten times R1's limit at this
+  data scale (126,624 frames). Adapters on the full model stay within 1.5 times it.
+- **Training speed on the B200** (frames per second): `t1d_k1` 207, `a1_k1` 181, `a3_r64` 80, `w1` 67.5. On the
+  Slurm RTX, `a1_pool` ran at 32.
+
+**Token layouts for one-pass adapters (job lb_probe, original weights, `schedule=euler1,weights=q1v,kernels=best,depth=skip:1`; `results/ladder_lb_probe.json`).**
+
+| image tokens | p50 ms | p99 ms | vision | prefix | denoise |
+|---|---|---|---|---|---|
+| all 512 (`a1_k1`'s layout) | 7.84 | 7.95 | 2.37 | 4.79 | 0.54 |
+| `patches=letterbox`: 320 content patches through SigLIP and the prefix | 7.15 | 7.39 | 2.53 | 3.81 | 0.52 |
+| `tokens=pool2`: 128 pooled tokens (`a5_pk1`'s layout) | 5.79 | 5.96 | 2.38 | 2.67 | 0.53 |
+| letterbox under C4's schedule | 8.67 | 9.38 | 2.53 | 3.81 | 2.01 |
+
+- Letterbox frames ran SigLIP on the fast lane's fallback encoder: vision took 2.53 ms despite 37% fewer patches.
+- **The Triton SigLIP path now takes letterbox frames** (`_vit_triton(content_rows=True)`, 2026-12-16). Attention runs
+  on FA2 there, because `vit_attention` needs a power-of-two length per image. It does not help
+  (`results/vit_letterbox_check.json`, `results/ladder_lb2.json`):
+  - The vision stage takes 2.69 ms on the Triton path, against 2.64 on vLLM's modules; the full grid takes 2.38.
+  - The image tokens differ from vLLM's modules by up to 0.012 rel L2, against 0.0076 on the full grid.
+  - Letterbox with pool2 (80 content tokens) runs at 5.85 ms p50, against 5.77 for pool2 alone.
+- **SigLIP's time follows its layer count, not its rows:** at these sizes each of its 27 layers costs about 90 us
+  whether it holds 320 or 512 rows. Vision (2.4 ms) becomes the largest stage once the prefix is pooled, and only
+  fewer SigLIP layers would shorten it.
+
+**SigLIP layers dropped (`vitdrop=A:B`, job vd_probe, original weights, `tokens=pool2,weights=q1v,kernels=best,depth=skip:1,schedule=euler1`; `results/ladder_vd_probe.json`).**
+
+| SigLIP layers | p50 ms | p99 ms | vision | prefix | denoise |
+|---|---|---|---|---|---|
+| all 27 | 6.01 | 6.15 | 2.48 | 2.68 | 0.54 |
+| 21 (`vitdrop=15:21`) | 5.33 | 5.49 | 1.88 | 2.67 | 0.53 |
+| 15 (`vitdrop=12:24`) | 4.81 | 4.96 | 1.37 | 2.67 | 0.53 |
+
+- Each dropped SigLIP layer saves about 0.1 ms.
+- Run to run, the same pooled one-pass layout measured 5.77-6.01 ms p50 across three jobs (vision 2.38-2.48).
+- Untrained, removing any three SigLIP layers moves the actions far more than R1 allows (REPORT.md, "Layer
+  removal"). Jobs a7 (`vitdrop=15:21`) and a7b (`12:24`) trained pooled one-pass adapters with the drop.
+- **Both were stopped at about half their 240 minutes:**
+  - a7: dev energy coefficient 0.089 at step 39,000.
+  - a7b: 0.21 at step 24,000.
+  - The pooled one-pass adapter without the drop (a5_pk1) was at 0.06. All three trained with the biased energy
+    loss above, but a correction of their spread could not close gaps of three to seven times R1's limit.
+
+**l1 on LIBERO (job l1m, 2,000 paired episodes per arm, both arms against a lossless reference rerun on Modal).**
+
+| arm | success | reference | difference | one-sided 95% lower bound (bootstrap) | non-inferior at 2 points |
+|---|---|---|---|---|---|
+| `l1` (student), bf16, 10 steps, 128 pooled tokens | 94.55% | 96.70% | -2.15 points | -3.05 | no |
+| `l1` deployable (C4's schedule, `q1v_l1`, `kernels=best`) | 94.60% | 96.70% | -2.10 points | -3.05 | no |
+
+- The lossless reference rendered with Mesa on Modal succeeds in 96.70% of episodes (Slurm, GPU rendering: 96.85%).
+- `l1` is s1's LIBERO twin (`pi05_libero` distilled into 8 of 18 Gemma and expert layers, 10 of 27 SigLIP layers and
+  128 pooled tokens, on 2,000 rollouts of the lossless policy). The deployable engine adds nothing to the bf16 arm's loss.
+- On DROID frames s1 misses R1's energy limit about tenfold (dev coefficient 0.31), yet its LIBERO twin loses only
+  2.1 points of success. LIBERO's success rate is much less sensitive than R1's distribution checks, and a LIBERO
+  result does not override R1.
+
+## Side-by-side SigLIP layers (lever `vitpar=A:K`), CPU probes and timing (2026-12-16)
+
+SigLIP layers from A on run in groups of K on the same input, their updates summed (True Depth of LLMs, arXiv
+2502.02790). 27 steps become 15 (`3:2`) or 11 (`3:3`). Untrained, on the original weights: squared change in actions
+relative to seed noise, DROID-100 frames, 512 image tokens, 10 steps. These rank ideas; they do not predict R1.
+
+| change | mean / median | frames |
+|---|---|---|
+| `depth=skip:2`, for scale | 0.184 / 0.099 | 15 |
+| SigLIP pairs `3:2` | 0.727 / 0.331 (updates computed as whole layers: 1.255 / 0.281) | 15 |
+| SigLIP pairs from layer 1; threes `3:3` | 16.6 / 2.1; 27 / 15.6 | 15 |
+| SigLIP layers 15-20 dropped; 12-23 dropped (`vitdrop`) | 2.20 / 1.36; 21.4 / 8.4 | 9 |
+| SigLIP threes; sixes; twelves, each layer's input corrected from the frame 1/15 s earlier | 0.075 / 0.015; 0.254 / 0.021; 0.426 / 0.038 | 9 |
+| SigLIP threes, corrected from a frame 8/15 s earlier | 1.21 / 0.17 | 9 |
+| whole prefix 1/15 s old; 8/15 s old | 0.73 / 0.10; 14.8 / 7.4 | 9 |
+| Gemma layers in pairs, best variant | 37 / 11 | 15 |
+| action expert pairs `5:17` | 0.75 / 0.39 | 15 |
+
+Timing (jobs `vitpar`, RTX PRO 6000; `results/vitpar_check.json`, `results/ladder_vitpar.json`), pooled tokens, one pass:
+
+| rung | vision ms | p50 / p99 ms |
+|---|---|---|
+| PK1 | 2.38 | 5.74 / 5.87 |
+| PK1 + `vitpar=3:2` | 1.92 | 5.37 / 5.65 |
+| PK1 + `vitpar=3:3` | 1.83 | 5.22 / 5.37 |
+| K1 + `vitpar=3:2` (512 tokens) | 1.91 | 7.54 / 7.74 |
+
+- **No-go for training with pairs.** The rule fixed beforehand was 125 us or less per pair; a pair takes about 138 (two
+  layers one after the other: 176). The saving, 0.37-0.46 ms, is what `vitdrop=15:21` gives without new kernels.
+- Gemma layers cannot be paired without training.
+- Grouping is nearly free in actions when each layer's input is corrected from a recent frame. That needs the GPU to work
+  between calls, so it belongs to the "prepared" results only.
+
+## What limits the prefix's GEMMs at 176 rows (2026-12-16)
+
+Jobs `w4a8`, `prefetch`, `nv4`; `bench/w4a8_bench.py`, `bench/prefix_prefetch.py`; us per call inside a CUDA graph over
+streaming weight copies, activations already quantised.
+
+| kernel | `gate_up` | `down` | note |
+|---|---|---|---|
+| FP8, CUTLASS (the lane's choice), 176 rows | 67.0 | 35.8 | |
+| FP8, cuBLAS, 176 rows | 59.4 | 63.8 | in the lane no gain: prefix 2.71 against 2.67-2.74 ms |
+| FP8, Triton with 64-row tiles and split-K (`ops/w4a8.fp8_gemm`), 176 rows | 69.8 | 37.5 | best of 54 and 133 tiles |
+| FP8, CUTLASS, 192 rows, weights in DRAM / already in L2 | 63.8 / 63.6 | 36.1 / 36.9 | |
+| 4-bit weights, 8-bit activations (`lin4`, `ops/w4a8.py`), 192 rows | 59.8 | 47.0 | weight error 0.090 (NVFP4 0.088-0.094) |
+
+- **The FP8 GEMMs are limited by arithmetic, not by memory:** they take the same time with their weights already in L2.
+  So smaller weights alone do not help (`lin4`), and neither does prefetching: a side stream that reads each layer's MLP
+  weights while its attention runs gave 2.74 ms at best against 2.67-2.74, and up to 6.3 ms with too few CTAs. Neither is
+  in the engine.
+- **4-bit arithmetic does help, less than the kernel timings suggest.** In the real lane (PK1 layout, prefix stage): FP8
+  2.80 ms; NVFP4 `gate_up` with FP8 `down` 2.83; NVFP4 for both with QuACK 3.31, with split-K 4 on `down`
+  (`PI05_NVFP4_SPLITK=4:PARALLEL`) **2.59**. The kernel timings left out quantising the activations, which takes several
+  kernels per GEMM here. These artifacts (`q2ra`, `q3ra`) fail R1 untrained, and their SigLIP runs on vLLM's kernels
+  (4.5-5.0 ms of vision), so only the prefix column is comparable.
+
+**FP8 for the prefix's qkv projections (artifact `q1p`, job `q1p`) fails R1 on the frozen model.** H2 with it, 512 test
+frames and their perturbations (limits: shift 0.05, energy mean 0.03, out-of-cloud +3, spread 0.95-1.05):
+
+| arm | largest shift | energy mean | out-of-cloud | spread | R1 |
+|---|---|---|---|---|---|
+| H2 with `weights=q1p`, clean / perturbed | **0.133** / **0.130** | 0.0197 / 0.0182 | **+5.72** / **+4.34** | 0.971 / 0.955 | fail |
+
+| rung (job `q1p`) | prefix ms | p50 / p99 ms | p50 / p99 at 15 Hz |
+|---|---|---|---|
+| H2 | 4.82 | 9.00 / 9.27 | 9.18 / 9.38 |
+| H2 with `q1p` | 4.74 | 8.68 / 9.07 | 9.20 / 9.51 |
+| PK1 | 2.77 | 5.86 / 6.04 | 6.26 / 6.55 |
+| PK1 with `q1p` | 2.55 | 5.71 / 5.91 | 5.97 / 6.44 |
+
+- The error is mostly a shift of the mean, so adapters trained with these projections quantised could absorb it. It would
+  save 0.15-0.2 ms with pooled tokens, little with all 512.
+- **Calls paced at 15 Hz are 0.2-0.5 ms slower than back-to-back calls** (`bench/ladder.py --pace-hz 15`). All other
+  latencies in this report are back to back.
+
+## Fewer full Gemma layers, more tokens, and a B200 (2026-12-16)
+
+**K/V-only Gemma layers (`depth=kv:A.B.C`, job `kvonly`, `results/ladder_kvonly.json`).** Pooled tokens, one pass,
+`q1p`, original weights: speed only, these layouts need training. `kv:16` equals `skip:1` exactly on the GPU.
+
+| full Gemma layers | SigLIP layers dropped | vision / prefix / expert ms | p50 / p99 ms |
+|---|---|---|---|
+| 16 (`skip:1`) | 0 | 2.50 / 2.57 / 0.54 | 5.77 / 5.91 |
+| 13 | 0 | 2.41 / 2.04 / 0.53 | 5.33 / 5.48 |
+| 9 | 0 | 2.40 / 1.49 / 0.52 | 4.70 / 4.83 |
+| 7 | 0 | 2.40 / 1.21 / 0.52 | 4.30 / 4.45 |
+| 9 | 6 | 1.89 / 1.48 / 0.52 | 4.08 / 4.21 |
+| 7 | 12 | 1.38 / 1.21 / 0.52 | 3.29 / 3.44 |
+
+- Untrained, the change is large with many layers reduced (`bench/kvonly_probe.py`, CPU). With 7 full layers, reducing
+  a layer to K/V does about half the damage of removing it from both towers, as `s1` does (12 frames: 3.9 against 8.1).
+- That probe's scores depend on its frames: the first 8 dev frames have almost no gripper variance, which inflates them
+  up to 15 times. Compare arms only on the same frames.
+
+**Prefix time against rows (`bench/rows_sweep.py`, real lane, `q1v`, 48 text rows included):**
+
+| rows | 128 | 176 | 192 | 208 | 240 | 256 | 272 | 384 |
+|---|---|---|---|---|---|---|---|---|
+| prefix ms, faster of CUTLASS and cuBLAS `gate_up` | 2.47 | 2.65 | 2.77 | 3.08 | 2.98 | 2.98 | 3.84 | 3.91 |
+
+**Token layouts (`bench/layout_probe.py`, CPU, original weights untrained, 24 dev frames x 16 samples, the trainer's
+energy coefficient; weighted = log(patches per token) added to the attention logits):**
+
+| image cells, padding cells | image tokens | energy | energy, weighted |
+|---|---|---|---|
+| `pool2` (2x2 over the whole grid) | 128 | 0.188 | 0.117 |
+| 2x2, 1x4 (aligned with the letterbox) | 128 | 0.184 | 0.116 |
+| 2x2, 3x4 | 96 | 0.306 | 0.216 |
+| 2x2, none | 80 | 0.338 | - |
+| 2x2, 1x2 | 176 | **0.118** | **0.088** |
+| 1x2, 1x4 | 208 | 0.149 | - |
+| 2x2, all padding patches | 272 | **0.059** | **0.038** |
+| 2x1, 1x4 | 208 | 0.144 | 0.093 |
+| exterior 1x1, wrist 2x2, 3x8 | 208 | 0.307 | 0.278 |
+| exterior 2x2, wrist 1x1, 3x8 | 208 | 0.309 | - |
+| 1x1, 3x4 | 336 | 0.228 | - |
+
+- **Padding tokens matter more than image detail.** Full image resolution with 8 padding tokens per camera is worse than
+  2x2 pooling with 24. Weighting removes part of the loss, so part of it is lost attention mass.
+- The next pooled adapter to try is 2x2 image cells with 1x2 padding cells: 224 rows, about 0.3 ms over `pool2`.
+  This ranks untrained layouts; training may change the order.
+
+**`p1` was stopped at step 18,000.** It continued `a5_pk1` with the corrected energy loss and weight averaging. Its dev energy
+went from 0.056 to 0.062-0.065 and never improved. Trained, all 512 tokens with one pass reach 0.016 on dev (`a8_k1`),
+pooled tokens with several passes 0.028 (`a5_r32`), and both together 0.056.
+
+**B200, for reference (`bench/b200_latency.sh`; tile tables tuned on the RTX PRO 6000):**
+
+| | H2 | K1 | PK1 | S1K1 (`s1`, fails R1) |
+|---|---|---|---|---|
+| p50 / p99 ms, back to back | 6.58 / 6.65 | 5.57 / 5.64 | 4.53 / 4.58 | 1.91 / 1.95 |
+| p50 / p99 ms, 15 Hz | 6.72 / 7.04 | 5.78 / 6.02 | 4.70 / 5.01 | 2.03 / 2.10 |
+
+## The prepared track: Gemma on the frame before the newest one (2026-12-16)
+
+**What it is.** The GPU may work on the 15 Hz frames between calls. The full SigLIP and Gemma run there, on the frame 1/15 s
+before the newest one. A call then runs only what depends on the newest frame. **Gemma never sees the newest frame**, so
+these results are kept apart from every other latency in this report.
+
+**How much an old prefix costs (`bench/stale_probe.py`, original weights, 10 steps, DROID-100).** Energy coefficient, for
+scale against R1's cap of 0.03. On time, 40 frames; the late rows use 72 frames, where `stale` scores 0.039 / 0.101:
+
+| computed on the newest frame | 1/15 s old | 2/15 s old |
+|---|---|---|
+| nothing (`stale`) | 0.051 | 0.109 |
+| the prompt's rows | 0.039 | 0.079 |
+| image-token change added to every layer's stored input | 0.050 | 0.108 |
+| a linear map of that change per layer, fitted on other episodes | 0.047 | 0.109 |
+| Gemma layers 0-8, then their change added to the rest | 0.039 | 0.086 |
+| SigLIP in threes from the old frame's inputs, full Gemma | 0.015 | 0.032 |
+| nothing, chunk read one (two) steps late, 72 frames | **0.024** | **0.050** |
+
+- Reading the old chunk late removes most of the error for free: the chunk was planned one step earlier.
+- Corrections that look at each token alone hardly help. Extrapolating from two earlier frames is worse.
+
+**The same without any trained network on R1's dev frames (512 + 768 perturbed, job `stale_r1`, PyTorch):**
+
+| arm | clean: shift / energy / out-of-cloud | perturbed | R1 |
+|---|---|---|---|
+| one pass (`a8_k1`) on the newest frame | 0.041 / 0.0145 / +3.48 | 0.038 / 0.0101 / +2.24 | fail (out-of-cloud) |
+| one pass, old frame, read late | 0.082 / 0.0433 / +6.81 | 0.089 / 0.0375 / +5.55 | fail |
+| 10 steps, old frame, read late | 0.072 / 0.0310 / +3.16 | 0.099 / 0.0303 / +3.52 | fail |
+
+**The network (`pi05_train/bridge.py`, trainer `pi05_train/train_bridge.py`, engine `pi05_vllm/prepared.py`).** On a call, a
+trained copy of SigLIP's first 8 layers reads the newest images. A 4-layer network (width 1024, 128 cells and a state token)
+compares them with the old frame and corrects the stored K/V of the image rows in all 18 layers. The expert runs once.
+
+Latency of a call on the RTX PRO 6000 (`bench/prepared_bench.py`, random network weights, kernels not tuned for it):
+
+| expert weights | SigLIP copy / network / expert ms | p50 / p99 | p50 / p99 at 15 Hz | work between calls |
+|---|---|---|---|---|
+| `q1v` | 0.90 / 0.64 / 0.55 | **2.09 / 2.29** | **2.28 / 2.48** | 8.3 ms |
+| bf16 | 0.90 / 0.65 / 0.96 | 2.63 / 2.72 | 2.77 / 3.06 | 11.8 ms |
+
+With tiles tuned for 128 rows (`bench/bridge_tune.py`), the SigLIP copy in FP8, and the `q1v` expert (random network weights):
+
+| network | p50 / p99 | p50 / p99 at 15 Hz |
+|---|---|---|
+| as above (state token, 129 rows) | 1.91 / 1.98 | 2.07 / 2.32 |
+| state added to every cell (128 rows, Triton attention) | **1.69 / 1.72** | **1.78 / 2.05** |
+| the same, SigLIP copy in bf16 | 1.80 / 1.81 | 1.96 / 2.20 |
+| 128 rows, network of 8 layers | 1.91 / 1.97 | 2.09 / 2.45 |
+| 128 rows, 12 SigLIP layers, network of 6 | 2.14 / 2.24 | 2.34 / 2.57 |
+| 128 rows, 14 SigLIP layers | 2.20 / 2.23 | 2.40 / 2.73 |
+| 128 rows, 2 expert passes | 2.22 / 2.30 | 2.37 / 2.75 |
+
+These are speeds only: no network in this table is trained.
+
+- With a zero network, 16 of 16 calls equal the normal lane on the old frame bit for bit. With random outputs that move the
+  actions by 22%, the bf16 engine differs from PyTorch by 1.7%.
+- No network has passed R1 yet.
+
+**`b1`, the first trained network, levelled off.** Trained on the action loss alone, one pass, all 18 layers corrected. Dev
+energy (128 clean frames) was 0.0407 at the start and 0.0346-0.0351 from step 5,000 to 15,000. With the newest frame hidden from
+the network it was 0.0365-0.0371, so the newest frame was worth only 0.002. Stopped after about 35 of 120 minutes, without an R1 run.
+
+**Why (`bench/bridge_oracle.py`, 96 clean dev frames).** Parts of the old K/V replaced by the true K/V of the newest frame;
+energy, original expert with 10 steps, or the one-pass expert of `a8_k1`. "Late" reads the chunk one step late:
+
+| K/V the expert reads | 10 steps, on time | 10 steps, late | one pass, on time | one pass, late |
+|---|---|---|---|---|
+| all old | 0.041 | 0.024 | 0.052 | 0.037 |
+| image rows exact | 0.019 | 0.013 | 0.031 | 0.026 |
+| image rows 70% corrected | 0.025 | 0.014 | 0.036 | 0.028 |
+| newest state in the prompt, old images | 0.024 | 0.019 | 0.038 | 0.033 |
+| newest state in the prompt, image rows exact | **0.007** | 0.010 | 0.021 | 0.025 |
+| image rows exact in layers 0-5 / 6-11 / 12-17 only | - | - | 0.052 / 0.050 / 0.033 | 0.036 / 0.035 / 0.027 |
+| image rows + a wrong change of 10% / 30% of the variance | - | - | 0.033 / 0.041 | 0.028 / 0.036 |
+| all new | reference | - | 0.015 | 0.029 |
+
+- The robot's state, written in the prompt, matters as much as the images. `b1` never corrected those rows.
+- Gemma layers 12-17 carry nearly all of the gain from the image rows.
+- A correction with 30% of the variance wrong is worth nothing, so the network needs to be trained on the K/V directly.
+- One pass read late cannot get below 0.025 here even with exact K/V; its expert was not trained for late reading.
+
+**Predicting the state costs no latency.** Continuing the last motion (`openpi_compat.predict_state`) puts the prompt's state 0.25
+bins off on average, against 0.94 for the old state; 98% of the values are within one bin (76 frames of DROID-100, 8 values
+each). The prompt prepared between calls can hold that state. `scripts/fetch_droid_hist.py` fetches the states it needs.
+
+On R1's 628 dev frames the prediction is 0.27 bins off, against 1.04.
+
+**`b2`** combines these: predicted state in the prepared prompt, layers 12-17 corrected, K/V error in the loss, two passes.
+
+- Latency (random network weights, `q1v` expert): **2.15 / 2.17 ms** p50 / p99 back to back, 2.29 / 2.66 at 15 Hz. 16 of 16 calls
+  with a zero network equal the normal lane bit for bit.
+- Starting point (job `b2_start`, about 190 steps): dev energy 0.035 from `a8_k1`'s one-pass adapter, 0.041 from the original
+  expert. `b2` starts from `a8_k1`'s adapter (job `b2`, submitted 19:54).
+
+**`b2` fails R1, and it hardly uses the newest frame.** 34,900 steps in 120 minutes on a B200. Dev energy fell from 0.064 to 0.0215
+(0.0251 with the newest frame hidden from the network) and was flat from about step 15,000. The corrected layers still had **97% of
+the K/V change left over** (98% in layer 12, 95% in layer 17). So most of the gain over `b1` comes from the predicted state, the
+second pass and the expert's training, not from the correction network.
+
+R1 on dev (512 clean + 768 perturbed frames, PyTorch; upper bounds; limits 0.05 / 0.03 / 0.15 / +3):
+
+| arm | frames | shift | energy mean / p95 | out-of-cloud | spread | fails |
+|---|---|---|---|---|---|---|
+| `b2` | clean | 0.049 | 0.0248 / 0.086 | +3.78 | 1.02 | out-of-cloud |
+| `b2`, both frames perturbed alike | perturbed | 0.055 | 0.0235 / 0.085 | +3.86 | 0.99 | shift, out-of-cloud |
+| **`b2`, only the newest frame perturbed ("news")** | perturbed | **0.126** | **0.0736 / 0.321** | **+5.93** | 0.91 | all but the gripper |
+| `b2`, starting noise x 0.98 (gripper's kept) | clean / perturbed | 0.052 / 0.055 | 0.0252 / 0.0239 | +2.88 / +3.16 | 1.00 / 0.97 | shift / shift, out-of-cloud |
+| `b2`, starting noise x 0.96 (gripper's kept) | clean / perturbed | 0.054 / 0.062 | 0.0257 / 0.0245 | +2.11 / +2.33 | 0.98 / 0.95 | shift / shift, spread |
+
+- On the standard arms `b2` is at R1's limits, but those arms barely test the newest frame: 1/15 s changes little. The news arm does,
+  and fails. Passing the standard arms alone would mean "a policy on images 67 ms old with the newest joint state".
+
+**Why (`bench/bridge_fit.py`, job `b_fit`): matching Gemma's K/V is the wrong target.** The network alone, trained 35 minutes on the
+newest frame's true K/V, without the action loss. All variants saw the same batches. "Left over" is the share of the K/V change
+still missing in layers 12-17. Energy is the original expert's, 10 steps read late, on 128 clean dev frames and 96 with only the
+newest frame perturbed ("news"); its absolute values do not compare with R1's.
+
+| network | left over, clean / news | with changed training frames | energy clean | energy news | energy news, changed training frames |
+|---|---|---|---|---|---|
+| no correction | 1 / 1 | | 0.0245 | 0.124 | |
+| `b2`'s network, SigLIP copy frozen | 0.92 / 0.92 | 0.90 / 0.85 | 0.0240 | 0.120 | 0.113 |
+| **`b2`'s network as trained in `b2`** | 0.91 / 0.92 | 0.88 / 0.83 | **0.0246** | 0.121 | **0.113** |
+| input after 26 SigLIP layers instead of 8 | 0.81 / 0.82 | 0.80 / 0.76 | 0.0228 | 0.109 | 0.100 |
+| the same, 12 blocks instead of 4 | 0.81 / 0.82 | 0.79 / 0.75 | 0.0232 | 0.110 | 0.101 |
+| the same, 4 blocks on single patches instead of 2x2 cells | 0.74 / 0.75 | 0.74 / 0.70 | 0.0226 | 0.107 | 0.094 |
+| Gemma's true input of layer 12 (not available on a call) | 0.46 / 0.44 | 0.46 / 0.42 | 0.0205 | 0.087 | 0.083 |
+| the exact K/V of layers 12-17 | 0 / 0 | | 0.0174 | 0.057 | |
+
+- It is not a bug: on 64 fixed pairs the same network gets to 0.15. It is not randomness either: a change of one pixel level causes
+  about 3% of the K/V change (median, clean frames).
+- What helps is more SigLIP layers and finer tokens, not depth. Both cost more time than a 2.5 ms call has: 26 SigLIP layers alone take
+  about 2.3 ms. Even from Gemma's own layer-12 input the network leaves 46%. A likely reason is its width: 1,024 numbers per cell
+  have to give 4 patches x 512 K/V values in each of 6 layers.
+- The correction that fits in the time gains nothing in the actions on clean frames. Exact K/V in these layers would gain 0.007, and
+  on news frames would still leave 0.057, because the prompt rows and layers 0-11 stay old.
+
+**Sudden changes go to the full model instead (2026-12-17; `pi05_vllm/change.py`, `PreparedLane.call_or_full`).** One number per
+camera, the mean absolute Laplacian (how sharp the image is), is compared with the earlier frame's. Above a limit the call runs H2
+on the newest frame. `bench/fallback_probe.py` compared this check with others on `b2`'s dev samples: mean pixel difference and
+per-patch brightness miss blur, which causes most of the large errors. The limits were chosen on these dev frames.
+
+R1 on dev **as the engine serves it** (FP8, tuned kernels, real H2 fallback; `scripts/r1_sample_prepared.py`, job `b_engine_r1`):
+
+| `b2` in the engine | frames | sent to H2 | shift | energy mean / p95 | out-of-cloud | R1 |
+|---|---|---|---|---|---|---|
+| no fallback | clean | 0 | 0.049 | 0.0271 / 0.094 | +3.86 | fail |
+| | both frames perturbed alike | 0 | 0.053 | 0.0248 / 0.088 | +4.07 | fail |
+| | only the newest perturbed | 0 | 0.127 | 0.0739 / 0.330 | +6.09 | fail |
+| limit 0.08 | clean | 2.1% | 0.049 | 0.0254 / 0.091 | +3.43 | fail (out-of-cloud) |
+| | both frames perturbed alike | 2.3% | 0.052 | 0.0192 / 0.068 | +2.50 | fail (shift) |
+| | only the newest perturbed | 85% | 0.044 | 0.0130 / 0.050 | +1.16 | pass |
+| limit 0.05 | clean | 5.5% | 0.049 | 0.0247 / 0.087 | **+3.24** | fail (out-of-cloud) |
+| | both frames perturbed alike | 6.0% | 0.049 | 0.0187 / 0.068 | +2.39 | pass |
+| | only the newest perturbed | 87% | 0.045 | 0.0127 / 0.050 | +1.11 | pass |
+| H2 on every frame | clean / perturbed | 100% | 0.047 / 0.043 | 0.0111 / 0.0089 | +1.29 / +0.65 | pass |
+
+- The engine costs little against the PyTorch arms above (clean energy 0.0271 against 0.0248, out-of-cloud +3.86 against +3.78).
+- The check does not see a change that keeps the image equally sharp, such as an object that jumps. R1's perturbations change the
+  whole image, so the "only the newest" arm says nothing about that case.
+
+Latency with `b2`'s trained weights beside H2 (`bench/fallback_job.sh`, 500 calls back to back, 200 at 15 Hz):
+
+| call | p50 / p99 | p50 / p99 at 15 Hz |
+|---|---|---|
+| normal, with the check running | **2.22 / 2.33** | **2.42 / 2.60** |
+| sent to H2 (the fast call, then H2) | 10.8 / 11.0 | 11.5 / 11.7 |
+
+- The check takes about 0.2 ms on the CPU while the GPU already computes the call, and adds nothing measurable.
+- With 2-5% of the calls sent to H2 the p99 over all calls is H2's 11-12 ms; only the median is at 2.2-2.4 ms.
+- H2's actions are bit-identical with the prepared policy loaded beside it (16 of 16 frames).
+
+**`b3` fails R1 too (`bench/b3_job.sh`, 2026-12-17, 120 minutes on a B200).** The same network and latency, trained on the actions
+alone from `b2`'s weights. Half of the newest frames were changed (exposure, contrast, noise, shift, a covered patch), with the
+original model's actions on the changed images as targets. 30% of the earlier frames came from 4 steps back. Dev energy went from 0.0215
+to 0.0228 on clean frames, and from 0.109 to 0.088 on frames where only the newest was perturbed, flat from step 5,000 on.
+
+| arm (R1 on dev, PyTorch, no fallback) | frames | shift | energy mean / p95 | out-of-cloud | spread | fails |
+|---|---|---|---|---|---|---|
+| `b3` | clean | 0.051 | 0.0258 / 0.080 | +4.42 | 1.03 | shift, out-of-cloud |
+| `b3`, both frames perturbed alike | perturbed | 0.045 | 0.0244 / 0.080 | +4.02 | 0.98 | out-of-cloud |
+| `b3`, only the newest frame perturbed | perturbed | 0.078 | 0.0562 / 0.217 | +8.30 | 0.98 | shift, energy, out-of-cloud |
+
+It uses the newest frame more than `b2` (0.0562 against 0.0736) and pays for it on clean frames. The correction network is too small for the
+job, as `bridge_fit.py` said. The bridge design ends here; the difference policy below replaces it.
+
+## The difference policy: finished actions moved by a small model (2026-12-17)
+
+**What it is (a second kind of prepared result).** Between calls the original model runs all 10 steps on the frame 1/15 s before the
+newest one, from noise drawn in advance and with the predicted state in its prompt: `x_old`, read one step late. A cheaper complete
+policy S runs one expert pass on that frame too. On a call only S runs, on the whole newest frame (SigLIP, Gemma, expert):
+
+    x = x_old + S(newest) - S(earlier),   S(f) = x_t - t v_S(x_t, t, f),   x_t = (1 - t) x_old + t noise
+
+What S gets wrong on both frames cancels. An unchanged frame still moves the actions a little, since S reads the same action one row apart
+on the two frames (an earlier version of this section said it would not). **The original model does not
+see the newest frame; S does.** A call costs what S costs with one pass: about 5.7 ms for `a1_pool`'s layout, 2.5 ms for `s1`'s.
+
+**Untrained, existing checkpoints (`bench/warm_probe.py`, `bench/diff_probe.py`; 128 clean dev frames and 72 with only the newest frame
+perturbed, "news"; energy coefficient, not R1's bound):**
+
+| correction | clean | news |
+|---|---|---|
+| none (`x_old`) | 0.023 | 0.129 |
+| `b2`, trained (the bridge design above) | 0.022 | 0.115 |
+| `b2`'s corrected K/V read by the original expert, t = 0.6 | 0.024 | 0.127 |
+| S = `s1`, t = 0.3 | 0.022 | 0.115 |
+| S = `s1`, t = 0.7 | 0.032 | 0.114 |
+| S = `a1_pool`, t = 0.7 | **0.011** | **0.044** |
+| S = the original model with pooled tokens, t = 0.7 | 0.030 | 0.120 |
+| S = the original model, t = 0.7 (about 8 ms) | 0.0046 | 0.026 |
+| `a1_pool` alone, one pass / 10 steps | 0.205 / 0.034 | 0.226 / 0.025 |
+
+**R1 on dev, S = `a1_pool`, t = 0.7, untrained for this (PyTorch, `scripts/r1_sample_diff.py`, job `b_diff_r1`).** The rows with a
+fallback are simulated from saved samples of H2 (change limit 0.05):
+
+| frames | fallback | shift | energy mean / p95 | out-of-cloud | spread | R1 |
+|---|---|---|---|---|---|---|
+| clean | none | 0.054 | 0.0145 / 0.054 | +2.11 | 1.00 | fail (shift) |
+| both frames perturbed alike | none | 0.053 | 0.0164 / 0.064 | +2.83 | 0.97 | fail (shift) |
+| only the newest perturbed | none | 0.080 | 0.0348 / 0.144 | +3.34 | 0.94 | fail |
+| clean | 5.5% to H2 | 0.053 | 0.0135 / 0.049 | +1.71 | 0.99 | fail (shift) |
+| both frames perturbed alike | 6.0% to H2 | 0.051 | 0.0138 / 0.051 | +1.40 | 0.97 | fail (shift) |
+| only the newest perturbed | 87% to H2 | 0.044 | 0.0105 / 0.040 | +0.76 | 0.96 | pass |
+
+**`f1`: `s1` trained for this job fails R1 (`pi05_train/train_diff.py`, `bench/f1_job.sh`, 2026-12-17).** Every weight, loss on the
+corrected actions, gradients through both frames, 13,031 steps in 120 minutes on a B200. Dev energy went from 0.030 to 0.0206 by step
+2,000 and stayed at 0.020; on frames where only the newest was perturbed it went from 0.114 to 0.101.
+
+| arm (R1 on dev, PyTorch) | to H2 (simulated) | shift | energy mean / p95 | out-of-cloud | spread | fails |
+|---|---|---|---|---|---|---|
+| clean | none | 0.050 | 0.0268 / 0.109 | +7.06 | 1.04 | shift, out-of-cloud, spread |
+| both frames perturbed alike | none | 0.079 | 0.0273 / 0.082 | +5.91 | 1.00 | shift, out-of-cloud |
+| only the newest perturbed | none | 0.124 | 0.0740 / 0.302 | +9.75 | 0.94 | all but the gripper rows |
+| clean | 5.5% | 0.038 | 0.0241 / 0.078 | +6.44 | 1.04 | out-of-cloud |
+| both frames perturbed alike | 6.0% | 0.076 | 0.0225 / 0.071 | +4.57 | 1.00 | shift, out-of-cloud |
+
+`s1` cannot see enough of the change: it removes 11% of the training loss that the earlier frame's actions leave (8% in the first 3,000 steps, 15% in the
+last 3,000). `a1_pool`, untrained for this, scores better on every row except the shift on clean frames. The run cost $27, of which about $6 was a machine that took 49 minutes
+to load the data; `--load-limit` now ends such a run.
+
+**`f2`: training every weight of `a1_pool` the same way made it worse; stopped after 15 minutes of training.** Lr 2.5e-5, 16 frames a
+step. Dev energy went from 0.0104 to 0.0157 in 1,000 steps, and from 0.0465 to 0.0902 on frames where only the newest was perturbed, while
+the training loss rose. `a1_pool` itself was trained with rank-32 adapters. `train_diff.py --rank` now does that (`bench/f3_job.sh`).
+
+**A cheaper call by reusing layers across frames (`pi05_train/reuse.py`, `bench/reuse_probe.py`; untrained `a1_pool`).** S runs in full
+on the earlier frame between calls and stores what each layer added to its rows. On a call only some layers run on the newest frame, and
+each skipped one adds its stored amount again; skipped Gemma layers still project K/V. An unchanged frame gives S's own prefix exactly.
+128 clean frames, 72 with only the newest perturbed; ms are estimates from measured stages, not timings:
+
+| layers that run on a call | est. ms | clean | news |
+|---|---|---|---|
+| all (27 SigLIP, 16 Gemma) | 5.8 | **0.0112** | **0.0444** |
+| first 14 SigLIP, all Gemma | 4.7 | 0.0182 | 0.1067 |
+| every 2nd SigLIP, all Gemma | 4.7 | 0.0208 | 0.1138 |
+| all SigLIP, every 2nd Gemma | 4.5 | 0.0229 | 0.1171 |
+| every 2nd of both | 3.4 | 0.0258 | 0.1289 |
+| every 3rd of both | 2.7 | 0.0268 | 0.1335 |
+| every 2nd of both, skipped layers removed instead of reused | 3.4 | 0.3729 | 0.3972 |
+| nothing (the earlier frame's actions) | - | 0.0234 | 0.1287 |
+
+Untrained, skipping half of either tower already loses most of what S sees of the change. But training would start at 0.026, not at 0.37
+as it does when layers are removed.
+
+**20-minute trials with rank-32 adapters (`bench/f3_job.sh`, lr 5e-5, RTX PRO 6000, 14 frames/s).** Dev energy, 128 clean frames and 72 news:
+
+| run | layers on a call | est. ms | clean, before -> after | news, before -> after |
+|---|---|---|---|---|
+| `f3_start` (1,047 steps) | all | 5.8 | 0.0105 -> 0.0116 | 0.0467 -> 0.0445 |
+| `f4_start` (993 steps) | every 2nd of both | 3.4 | 0.0247 -> **0.0193** | 0.1199 -> 0.1119 |
+
+**`f3_start` is the first prepared arm that passes every row of R1 on dev with the fallback** (PyTorch; the H2 fallback is simulated from
+H2's saved samples; change limit 0.08, chosen earlier for `b2`):
+
+| frames | to H2 | shift | energy mean / p95 | out-of-cloud | spread | R1 |
+|---|---|---|---|---|---|---|
+| clean | none | 0.050 | 0.0139 / 0.058 | +2.02 | 1.00 | pass |
+| both frames perturbed alike | none | 0.042 | 0.0163 / 0.075 | +3.20 | 0.98 | fail (out-of-cloud) |
+| only the newest perturbed | none | 0.064 | 0.0305 / 0.123 | +3.66 | 0.97 | fail |
+| clean | 2.1% | 0.050 | 0.0134 / 0.057 | +1.72 | 1.00 | pass |
+| both frames perturbed alike | 2.3% | 0.041 | 0.0140 / 0.054 | +1.88 | 0.98 | pass |
+| only the newest perturbed | 84.5% | 0.038 | 0.0104 / 0.039 | +0.80 | 0.96 | pass |
+
+The clean shift (joint 4, +0.028) sits on its limit: with the change limit at 0.05 it is 0.049, at 0.04 it is 0.054 and fails. So this is
+a narrow pass on dev, not yet a result. Two longer runs on the RTX followed, both with half of the changed newest frames changing the earlier
+frame alike (`--aug-both 0.5`): `f3` (120 minutes), which passes on dev, and `f4` (every 2nd layer, 150 minutes, lr 2e-4), which fails; below.
+
+**The engine path works (`pi05_vllm/difference.py`, job `b_diff_bench`, RTX PRO 6000).** Two engines in one process, the second with its
+own K/V stash and the schedule `once070`; no new kernels. `bench/diff_bench.py`, 16 dev frames, then 500 calls (200 at 15 Hz):
+
+| S | vision / prefix / expert ms | call p50 / p99 | at 15 Hz | work between calls | against PyTorch, mean / max | S's effect on the actions |
+|---|---|---|---|---|---|---|
+| `s1` | 1.01 / 1.25 / 0.25 | **2.47 / 2.51** | 2.77 / 2.94 | 23 ms | 1.9% / 5.3% | 8.4% |
+| `a1_pool` | 2.40 / 2.78 / 0.52 | 5.78 / 5.91 | 6.05 / 6.23 | 26 ms | 2.8% / 8.9% | 9.0% |
+
+These are speeds with weights that do not pass R1. The change check and the fallback to H2 are not in these times.
+
+**`f3` (6,472 steps, 2 hours on the RTX, $8) passes R1 on dev with the fallback, with more margin than `f3_start`** (PyTorch, fallback
+simulated; limit 0.08). Dev energy 0.0105 -> 0.0096, news 0.0467 -> 0.0421.
+
+| frames | to H2 | shift | energy mean / p95 | out-of-cloud | spread | R1 |
+|---|---|---|---|---|---|---|
+| clean | none | 0.044 | 0.0115 / 0.047 | +2.61 | 1.02 | pass |
+| both frames perturbed alike | none | 0.032 | 0.0144 / 0.058 | +3.74 | 1.00 | fail (out-of-cloud) |
+| only the newest perturbed | none | 0.049 | 0.0264 / 0.110 | +4.22 | 0.98 | fail (out-of-cloud) |
+| clean | 2.1% | 0.045 | 0.0112 / 0.046 | +2.32 | 1.01 | pass |
+| both frames perturbed alike | 2.3% | 0.030 | 0.0120 / 0.044 | +2.50 | 1.00 | pass |
+| only the newest perturbed | 84.5% | 0.038 | 0.0098 / 0.038 | +0.98 | 0.97 | pass |
+
+It also passes with the limit at 0.05 and at 0.04. The fallback model hardly matters: H2, H2 with the head `a13_h` and the original model give
+the same numbers within 0.002, because the shift comes from the frames that do not fall back.
+
+**`f3` in the engine, on dev (job `e_f3`, every sample from the real lanes, fallback to the real H2): it passes R1 at both limits.**
+
+| frames | limit | to H2 | shift | energy mean / p95 | out-of-cloud | spread |
+|---|---|---|---|---|---|---|
+| clean | 0.08 | 2.1% | 0.035 | 0.0125 / 0.050 | +2.41 | 1.01 |
+| both frames perturbed alike | 0.08 | 2.3% | 0.033 | 0.0134 / 0.044 | +2.71 | 1.00 |
+| only the newest perturbed | 0.08 | 84.5% | 0.037 | 0.0100 / 0.039 | +1.03 | 0.97 |
+| clean | 0.05 | 5.5% | 0.034 | 0.0122 / 0.049 | +2.29 | 1.01 |
+| both frames perturbed alike | 0.05 | 6.0% | 0.032 | 0.0120 / 0.040 | +2.47 | 1.00 |
+| only the newest perturbed | 0.05 | 86.8% | 0.039 | 0.0100 / 0.039 | +1.01 | 0.97 |
+
+Without the fallback it fails on out-of-cloud when both frames changed (+3.89). A call at 15 Hz with the change check takes 5.63 / 5.89 ms p50 /
+p99, one that falls back 14.1 / 14.5 ms, the work between calls 26 ms (with `PI05_VIT_FC2_PAD=1`).
+
+**On held-out frames `f3` fails R1 (job `e_f3_test3`, frame set `test3`, scored once, limit 0.05 chosen on dev beforehand).**
+
+| frames | to H2 | shift | energy mean / p95 | out-of-cloud | spread | R1 |
+|---|---|---|---|---|---|---|
+| clean | 6.4% | 0.034 | 0.0112 / 0.041 | +1.84 | 1.00 | pass |
+| both frames perturbed alike | - | **0.063 (gripper)** | 0.0114 / 0.047 | +1.51 | 0.99 | **fail (shift)** |
+| only the newest perturbed | - | 0.042 | 0.0097 / 0.035 | +0.70 | 0.97 | pass |
+
+The gripper is closed or opened a little off in lastingly changed images; dev did not show it for `f3` (0.032), but showed it for the derivative policy
+(0.085). H2 alone passes on the same frames (0.037). `f3` is therefore not a result.
+
+**`f4` (every 2nd layer of each tower on the newest frame, 8,636 steps, $13) fails R1.** Dev energy stalled at 0.017. Clean: energy 0.0226,
+out-of-cloud +5.23, spread 1.05; with the fallback at 0.08: +4.79. Both changed: shift 0.065, out-of-cloud +3.50 with the fallback.
+
+**Engine with the change check and the fallback (`DifferenceLane.call_or_full`, `bench/diff_engine_job.sh`, `f3_start`'s weights):** the check
+runs on the CPU during the GPU's work and adds nothing: 5.75 / 5.87 ms p50/p99 with it, 5.74 / 5.90 without. A call that falls back pays for
+both models: 14.4 ms.
+
+**Why the 2.5 ms model fails (`f1`, dev samples, CPU).** Not a wrong mean per frame: taking each frame's mean offset away (an oracle) only
+lowers the out-of-cloud excess from +7.05 to +6.17. It is noise per sample, in the frames where the original model is nearly certain (+14.2
+points in the quarter of frames with the narrowest spread, +1.7 in the widest). Averaging the correction over several noises removes most
+of it (x_old approximated by `stale10`, whose prompt holds the old state instead of the predicted one):
+
+| correction averaged over | clean: shift / energy / out-of-cloud | both changed |
+|---|---|---|
+| 1 noise (as trained) | 0.050 / 0.0268 / +7.05 | 0.080 / 0.0271 / +5.87 |
+| 8 noises | 0.050 / 0.0280 / +3.78 | 0.080 / 0.0277 / +4.02 |
+| 8 noises, 80% of it, limit 0.08 | 0.050 / 0.0249 / +3.01 | 0.078 / 0.0221 / +2.26 |
+| the true mean change (oracle) | 0.000 / 0 / +2.39 | 0.000 / 0.0014 / +2.78 |
+
+`f1`'s mean change explains only 6% of the true one (21% when the calm frames weigh more); `f3_start`'s explains 40% (58%). `g1` and `g2` (25
+minutes from `f1`, RTX) trained for that mean directly (`--mean input`: one pass on the mean input; `--mean avg`: 8 passes), with calm frames
+weighted up (`--calm 0.1`) and lasting changes (`--aug-both 0.5`). **They did not improve on dev**: energy 0.0211 -> 0.0213, out-of-cloud
++2.70 -> +2.83 (`g1`), against 0.0218 and +2.50 for the earlier frame's actions alone. A model of `s1`'s size does not see what changes
+between two frames, whatever the loss.
+
+### The derivative policy: Gemma's answer to the newest frame, prepared as a derivative (2026-12-17)
+
+**The idea.** Between calls the original model can be differentiated on the earlier frame: J = d(actions) / d(hidden state before SigLIP layer k),
+for the next call's own noise, through all 10 steps. A call then runs only SigLIP's first k layers on the newest frame:
+
+    x = X(earlier) + cap( J (h(newest) - h(earlier)) + state terms )
+
+X(earlier) is read at the same rows, not one step late: the correction is the change of the model's own output for that noise, and reading
+late as well counts the motion twice (512 clean dev frames, mean energy 0.0105 at the same rows, 0.0236 one step late).
+
+The state terms correct the predicted robot state in the prepared prompt: one slope per state entry, times the bins it is off (1.5 of 8
+entries are off on average). cap() shortens a sample's correction beyond 5 std of the original model's own noise. Nothing is trained.
+**Every report must say that only SigLIP's first layers see the newest frame; the rest of the model is replaced by its derivative.**
+
+**Probe on 128 clean dev frames (`bench/linear_full_probe.py`, J by central differences in fp32, 32 samples).** "Left": the share of the true mean
+change that is not explained.
+
+| on a call | energy mean / p95 | out-of-cloud | left |
+|---|---|---|---|
+| the earlier frame's actions, one step late | 0.0232 / 0.074 | +2.25 | 1.00 |
+| all layers on the newest frame, prepared prompt | 0.0034 / 0.010 | +0.39 | 0.25 |
+| 4 SigLIP layers + derivative + state terms | 0.0163 / 0.060 | +3.59 | 0.66 |
+| 9 SigLIP layers + derivative + state terms | 0.0098 / 0.039 | +2.49 | 0.41 |
+| **14 SigLIP layers + derivative + state terms** | **0.0080 / 0.031** | +2.15 | 0.30 |
+| the same, capped at 5 | 0.0084 / 0.030 | **+1.32** | 0.35 |
+| the same without the state terms, no cap | 0.0132 / 0.045 | +2.69 | 0.85 |
+| all 27 SigLIP layers + derivative + state terms | 0.0097 / 0.026 | +2.34 | 0.31 |
+
+- On these measures 14 layers do better than `f3`, which runs a whole model on the newest frame.
+- A sudden change is not linear: with only the newest frame perturbed the derivative explains nothing, so the fallback stays.
+- The same with a small model's derivative (`bench/linear_probe.py`, `f3_start`, 160 clean frames, no state terms): 0.0187, and 0.0152 / +1.36
+  with 70% of the correction; the model itself on the newest frame: 0.0109.
+
+**The derivative ages within a few frames** (`scripts/r1_sample_derivative.py`, `bench/derivative_score.py`; 192 clean dev frames, 64 samples, cap
+5, R1's bounds; the correction always starts from the frame before the newest):
+
+| derivative taken | shift | energy mean / p95 | out-of-cloud |
+|---|---|---|---|
+| (no correction) | 0.075 | 0.0309 / 0.102 | +3.81 |
+| 1 frame before the newest | 0.051 | 0.0108 / 0.059 | +2.60 |
+| 4 frames | 0.054 | 0.0265 / 0.097 | +5.40 |
+| 7 frames | 0.059 | 0.0327 / 0.097 | +6.15 |
+
+**Time for J in plain PyTorch, bf16, RTX PRO 6000 (`bench/jacobian_time.py`):** the original model 440 ms for 8 output directions and 585 ms for
+16, the small model (`f3`, one pass, 128 tokens) 90 and 135 ms. Applying J on a call: 0.04 ms.
+
+Two frames before the newest is already too old (192 clean frames, cap 5: shift 0.062, energy 0.0181, out-of-cloud +4.73), so J has to be
+computed within one frame period, 67 ms.
+
+**Full R1 on dev (job `deriv_r1`, PyTorch fp32, J one frame back, H2 fallback simulated at limit 0.05): it fails on the mean shift only.**
+
+| frames | cap | to H2 | shift | energy mean / p95 | out-of-cloud | R1 |
+|---|---|---|---|---|---|---|
+| clean | 8 | 5.5% | 0.053 | 0.0121 / 0.061 | +2.31 | fail (shift) |
+| both frames perturbed alike | 8 | 6.0% | **0.085** | 0.0111 / 0.038 | +2.20 | fail (shift, gripper) |
+| only the newest perturbed | 8 | 86.8% | 0.052 | 0.0103 / 0.036 | +0.81 | fail (shift) |
+| clean | none, earlier frame's actions | - | 0.072 | 0.0324 / 0.140 | +3.27 | fail |
+
+- The clean miss is within the noise of the gate (0.023 +- 0.013 per joint). The gripper's, when both frames changed, is systematic.
+- Fitted on dev across episodes (5 folds, so an estimate, not a result): a linear correction from three numbers about the gripper in the earlier
+  actions gives 0.048 clean (passes) and 0.057 changed, at cap 8 and limit 0.08. More features overfit on 1,280 frames.
+- The state's part limited to the gripper entry, or left out: 0.051 / 0.084 and 0.051 / 0.095. One fixed table of slopes for all frames explains only
+  4% of the state's part.
+- The derivative through 4 steps (`warp4s070`) instead of 10 is as good: clean, 192 frames, cap 5: shift 0.053, energy 0.0113, out-of-cloud +2.40.
+
+**Training the small model's derivative (`train_diff.py --derivative 14`, from `f3`, 25 minutes each, RTX).** `h1`: capped energy 0.0157 -> 0.0147,
+out-of-cloud +2.72 -> +3.30; `h2` (calm frames weighted up): 0.0157 -> 0.0147, +2.72 -> +2.61. Too slow to reach the original model's 0.0084.
+
+**J by hand (`pi05_train/fast_vjp.py`, `bench/fast_vjp_bench.py`; equals autograd to 0.2% in fp32, tests/test_cpu.py).** The forward pass keeps
+what the backward pass needs, the expert's gradient is taken for all 64 actions at once, and only the R combinations that depend most on the
+K/V go back through Gemma and SigLIP. Errors are against central differences in fp32 (64 frames, 8 noises):
+
+| R | error, 10 steps | error, 4 steps | Gemma + SigLIP backward, ms (bf16, eager) |
+|---|---|---|---|
+| 64 | 0.04 | 0.11 | - |
+| 16 | 0.09 | 0.15 | 195 |
+| 8 | 0.21 | 0.27 | 97 (autograd: 448) |
+| 4 | 0.40 | 0.49 | 49 |
+
+Plus forward and expert backward: 101 + 90 ms for 10 steps, 50 + 36 ms for 4, eager (4 steps as CUDA graphs: 34 + 34).
+
+**Cheaper backward passes cost accuracy (64 clean frames, 8 noises, 4 steps, cap 5; energy of the images' part alone).** Gemma's MLPs are most of the
+cost, so the cotangents can go through only the MLP units that matter most on the frame; and 180 of the 512 image rows are black padding.
+
+| R | MLP units | rows | energy | ms (8 directions unless noted) |
+|---|---|---|---|---|
+| - | no correction | | 0.0400 | |
+| exact | | | 0.0178 | |
+| 16 | all | all | 0.0181 | 197 |
+| 8 | all | all | 0.0197 | 97 |
+| 4 | all | all | 0.0223 | 49 |
+| 8 | half | all | 0.0215 | 74 |
+| 8 | a quarter | all | 0.0285 | 57 |
+| 8 | all | without the padding | 0.0291 | 70 |
+
+The padding rows carry information (dropping them loses 73% of the correction). The state's part cannot be read from the prompt rows' gradients
+(cosine 0.30 with the true one). **So the original model's derivative does not fit in 67 ms on this GPU, and it fails R1 even when exact.**
+
+### The small model's derivative (2026-12-17, in progress)
+
+The same policy with J from `f3`'s model (128 pooled tokens, one expert pass), which is cheap enough and can be trained for it. Between calls, ms on
+the RTX in plain bf16 PyTorch as CUDA graphs (`bench/small_vjp_bench.py`): forward 13.6, expert backward 7.2, choosing the directions 1.9, backward 42
+for 8 directions (79 for 16); with the original model's 10 steps about 79 in all, without any FP8 kernel yet. 8 directions lose 22% of a
+sample's correction, 16 lose 11%.
+
+- `--rows same` reads the original's actions at the same rows, so the small model's derivative only has to stand in for the original's.
+- `--extra` adds the newest robot state (a trained vector in the expert's input, part of the derivative) and a small trained correction from the
+  states and the earlier actions.
+- `--derivative-step 0` trains with forward-mode differentiation. Central differences with step 0.5 in bf16 are 28% off the derivative that a robot
+  would apply (rounding noise and curvature), the exact mode 2.7%.
+
+25-minute trials from `f3`, 128 clean dev frames (energy / out-of-cloud excess / largest shift; before training 0.0162 / +2.44 / 0.032):
+
+| run | changes | energy | out-of-cloud | shift |
+|---|---|---|---|---|
+| `i1` | `--rows same` | 0.0156 | +2.51 | 0.035 |
+| `i2` | + `--extra` | 0.0138 | +3.55 | 0.025 |
+| `i3` | + lr 3e-4 | 0.0173 | +4.17 | 0.035 |
+| `i4` | + `--calm 0.3` (at 600 steps) | 0.0140 | +2.48 | 0.031 |
+
+**These four were trained and scored with the difference at step 0.5, which flatters them: with the derivative a robot would apply, `f3` starts at
+0.0191, not 0.0162.** Later runs use `--derivative-step 0`. How many SigLIP layers run on the call hardly matters: 14, 20 and 27 give 0.0191, 0.0189
+and 0.0187.
+
+With the exact derivative (start 0.0191 / +2.44 / 0.040):
+
+| run | changes | energy | out-of-cloud | shift |
+|---|---|---|---|---|
+| `i5` | `i4`'s settings (at 800 steps) | 0.0158 | +2.77 | 0.040 |
+| `i6` | + `--extra image`, a small transformer on the call's SigLIP states (at 600 steps) | 0.0172 | +3.58 | 0.039 |
+
+**R1 on dev for `i5`, 25 minutes of training (`scripts/r1_sample_small_derivative.py`, exact derivative with all directions, so better than the lane).**
+With H2 taking over when the images change by more than 0.05, clean frames pass (shift 0.042, energy 0.0175, out-of-cloud +2.51) and so does
+"only the newest frame changed" (0.048 / 0.0113 / +0.76; 87% of those calls go to H2). "Both frames changed" fails on one number, the gripper's shift:
+bound 0.067, limit 0.05. The average shift there is only -0.017; one episode of 128 contributes -0.024. It is a real weakness all the same: where the
+original changes its gripper action between the frames, the policy follows 48% of the change on clean frames and 22% on changed ones. A derivative
+cannot flip a decision.
+
+**A second fallback rule: also send a call to H2 when its own correction is large** (root sum of squares over the 8 x 8 actions in units of the original's
+std across noises; known after the 1.4 ms, so such a call takes 9.6 ms with A17 as the fallback). Limits come from the sizes on clean dev frames. `i5`, dev:
+
+| size limit | clean / both changed, calls to H2 | worst shift, clean / both changed | R1 |
+|---|---|---|---|
+| none | 5.5% / 6.0% | 0.042 / 0.067 | fails |
+| 3.58 | 9.8% / 9.4% | 0.028 / 0.057 | fails |
+| 2.69 | 14.4% / 12.9% | 0.026 / 0.053 | fails |
+| 1.85 | 23.6% / 22.2% | 0.027 / 0.047 | passes |
+| 1.34 | 32.4% / 34.6% | 0.029 / 0.040 | passes |
+
+**These limits were tried on dev, so this is not a result yet:** it needs the lane's own samples and a fresh frame set. With a quarter of the calls at
+9.6 ms, the median is 1.4 ms but the mean about 3.4 ms, and both must be reported. `i7` (2 hours, same settings) is to need fewer fallbacks.
+
+**The engine lane against the exact derivative** (`scripts/r1_sample_derivative_lane.py`, job `dr1_i5`: every 4th dev frame, 128 clean and 192 changed, same
+noises, bf16 prefix). 8 directions in FP8 cost little; on so few frames only the difference between the two means anything, not the bounds:
+
+| size limit | energy, clean: exact / lane | out-of-cloud, clean | energy, both changed | out-of-cloud, both changed |
+|---|---|---|---|---|
+| none | 0.0135 / 0.0139 | +1.18 / +1.40 | 0.0097 / 0.0100 | +0.53 / +0.67 |
+| 2.69 | 0.0101 / 0.0103 | +0.93 / +1.17 | 0.0073 / 0.0074 | +0.36 / +0.41 |
+| 1.85 | 0.0083 / 0.0089 | +0.81 / +1.00 | 0.0062 / 0.0064 | +0.26 / +0.34 |
+
+**Rule for `i7`, written at 15:50 on 2026-12-17, before any of its results:** lane samples on all dev frames, 8 directions, the original's prefix in FP8,
+image-change limit 0.05. The size limit is the largest of none, 3.58, 2.69, 1.85 and 1.34 with which every row of R1 passes in all three arms and every
+shift bound is at most 0.045 (verdicts within about 0.01 of the limit have not held up on new frames). If none does, the design has failed on dev. If one
+does, it is scored once on `test6` with exactly these settings.
+
+**Amended at 15:55, still before any result of `i7`: the fallback is A17 instead of H2** (the strict line's new best, 8.23 ms p50, "Strict 5 ms,
+confirmation"). Compared on `i5`'s dev samples at all five limits: the failing arm, both frames changed, comes out the same (0.067 / 0.067 without a
+size limit, 0.047 / 0.047 at 1.85), and with only the newest frame changed the worst shift is 0.033-0.035 with A17 against 0.042-0.048 with H2. A17's
+energy and out-of-cloud are slightly higher (at most +0.002 and +0.6 points). It has passed one held-out set so far, H2 several.
+
+**The lane with exactly these settings (`DerivativeLane.call_or_full`, job `dl_i5a`, `i5`'s weights, RTX, 15 Hz):** a call that does not fall back 1.38 ms
+p50, 1.59 p99; one that falls back 9.6 / 10.0, whether for the images or for the correction's size; preparing 53.8 / 58.9. The size is measured with the
+scorer's std (`results/derivative_size_sd.json`); the lane's own scale differed by up to 26% per joint and would have decided 1-3% of the calls otherwise.
+
+**`i7` (120 min, `i5`'s settings), the exact derivative first** (PyTorch, 64 directions, bf16 prefix, all dev frames: 512 clean and 768 changed per arm;
+A17 as fallback, image-change limit 0.05). This is for information; the rule above is decided by the lane's samples. Worst shift bound in each arm,
+with the share of calls that fall back:
+
+| size limit | clean | both frames changed | only the newest changed | every row passes, shift <= 0.045 |
+|---|---|---|---|---|
+| none | 0.058 (j4), 5.5% | 0.066 (gripper), 6.0% | 0.035, 86.8% | no |
+| 3.58 | 0.050 (j4), 9.0% | 0.047, 8.7% | 0.035, 87.2% | no |
+| 2.69 | 0.048 (j4), 13.5% | 0.029, 12.4% | 0.034, 88.3% | passes, shift above 0.045 |
+| 1.85 | 0.041, 22.0% | 0.032, 21.7% | 0.035, 90.6% | yes |
+| 1.34 | 0.032, 31.8% | 0.036, 32.9% | 0.036, 93.0% | yes |
+
+At 1.85 the energy bound is 0.0097 / 0.0081 / 0.0115 and out-of-cloud +1.31 / +0.83 / +1.26. Without a size limit the gripper, both frames changed, is as far off as
+`i5`'s (0.066 against 0.067), but the size limit now removes it (0.029 at 2.69, where `i5` had 0.053); in exchange joint 4 moved on clean frames
+(bound 0.058 without a size limit, against 0.042 for `i5`). Dev evaluation
+during training: energy 0.0191 at step 0, 0.0146 at 2000, 0.0149 at 4219 (the end); out-of-cloud +2.44, +3.00, +3.02.
+
+**`i7` from the lane, the rule's test** (job `dr1_i7`, `scripts/r1_sample_derivative_lane.py`, 8 directions in FP8, the original's prefix with
+`weights=q1v,kernels=best,schedule=euler10`, all dev frames, A17 as fallback; scored with `bench/derivative_lane_score.py results/r1_lane_i7`):
+
+| size limit | clean | both frames changed | only the newest changed | every row passes | shift <= 0.045 too |
+|---|---|---|---|---|---|
+| none | 0.052 (j4), 5.5% | 0.071 (gripper), 6.0% | 0.036, 86.8% | no | no |
+| 3.58 | 0.047 (j4), 8.8% | 0.052 (gripper), 8.5% | 0.036, 87.2% | no | no |
+| 2.69 | 0.047 (j4), 12.9% | 0.036, 11.8% | 0.035, 88.0% | yes | no |
+| **1.85** | **0.042 (j4), 21.1%** | **0.032, 20.9%** | **0.035, 90.2%** | **yes** | **yes** |
+| 1.34 | 0.029, 30.6% | 0.035, 31.6% | 0.036, 92.6% | yes | yes |
+
+**The rule picks 1.85: `i7` passes dev.** There the energy bound is 0.0118 / 0.0093 / 0.0117 (p95 0.049 / 0.039 / 0.043), out-of-cloud +1.53 /
++1.12 / +1.27 points, spread 0.980-1.003 / 0.966-0.980 / 0.958-0.972, and every gripper row passes. The lane is slightly worse than the exact
+derivative (clean energy 0.0118 against 0.0097, out-of-cloud +1.53 against +1.31), as on `i5`. The size scale makes no difference on dev: the scorer's
+and the lane's sizes agree to 2e-5 and decide all 81,920 samples the same way at 1.85. With 21% of calls falling back (9.6 ms) and the rest at 1.38 ms,
+the median call is 1.4 ms and the mean about 3.1 ms on unchanged frames; when only the newest frame changes, 90% fall back to A17 by design.
+
+**Fixed at 18:10 on 2026-12-17, before `test6` exists:** exactly the settings above (`checkpoints/i7`, 8 directions, FP8 SigLIP layers 0-13, the
+original's prefix in FP8, image change 0.05, size 1.85 on `results/derivative_size_sd.json`'s scale, A17 as fallback). `test6` is built by
+`bench/test6_job.sh prep`, the lane's samples by `bench/test6_job.sh pick i7 --full-levers weights=q1v,kernels=best,schedule=euler10`, and it is scored
+once with `bench/derivative_lane_score.py results/r1_test6_lane_i7 --ref results/r1_test6 --fallback results/r1_test6_a17/cand__*.npz --limits 1.85`.
+It passes if every R1 row passes in all three arms at the gate's own limits (the 0.045 cushion was only for choosing on dev). H2's and A17's own
+`test6` scores are reported beside it.
+
+**The engine lane (`pi05_vllm/derivative_lane.py`, `bench/derivative_lane_bench.py`, job `dl_f3`, RTX, `f3`'s weights, 8 directions).** SigLIP's 14 layers
+in FP8 and J's product in one CUDA graph, the rest in NumPy on the CPU:
+
+| | call p50 / p99, ms |
+|---|---|
+| back to back | 1.42 / 1.54 |
+| after a pause for the frame rate | 1.43 / 1.58 |
+| the same with the change check | 1.43 / 1.50 |
+| a call that falls back to H2 | 9.97 / 10.18 |
+
+**The backward pass on FP8 kernels (`bench/small_vjp_bench.py --fp8`, job `jac_fp8`, CUDA graphs).** Only its large products are FP8; the result is
+4.5% (median) off the bf16 one.
+
+| directions | bf16, ms | FP8, ms | error from keeping that many, median |
+|---|---|---|---|
+| 8 | 41.7 | 33.1 | 22% |
+| 12 | 60.7 | 51.0 | 16% |
+| 16 | 79 | 64.9 | 12% |
+
+A profile (job `jac_prof`) put 42% of the pass in the FP8 products and about a third in unfused fp32 elementwise work. Three changes followed (ms):
+
+| change | 8 directions | 12 | 16 |
+|---|---|---|---|
+| FP8 products | 33.1 | 51.0 | 64.9 |
+| + elementwise steps fused by `torch.compile` (`fast_vjp.compiled_ops`, job `jac_fused`) | 31.5 | 41.8 | 53.4 |
+| + tuned tiles (`bench/tune_back.py`, identical output), FP8 attention projections, multiplying and quantising in one kernel (`pi05_vllm/ops/back_kernels.py`; job `jac_tuned`) | 21.4 | 34.0 | 41.3 |
+
+The tiles matter most: the default ones ran Gemma's backward products at 340-440 TFLOPS, the tuned ones reach 690-730.
+
+**In the lane with all of this in CUDA graphs (job `dl_i5`, `i5`'s weights, 8 directions), preparing takes 61.0 ms p50 and 66.3 p99**, down from 90; it
+fits between two frames 67 ms apart, with almost nothing to spare. Of that, the original's 10 steps take 20.1 ms (bf16 prefix), S's first layers 1.3, its
+forward and expert backward 17.3, the prefix backward 21.6. With the original's prefix on FP8 weights (`weights=q1v,kernels=best,schedule=euler10`, job
+`dl_i5q`) its 10 steps take 12.6 ms and preparing 53.7 p50, 58.7 p99; R1 has not been run with that yet. The call (bf16 prefix): 1.34 / 1.42 ms p50 / p99 back to back, 1.37 / 1.59 at 15 Hz with the change
+check, 9.82 / 10.08 when the change check sends it to H2. The lane's actions differ from PyTorch's by 10% of the correction with all 64 directions, 18%
+with 8.
+
+## Strict 5 ms, stage 0: measurements at the prefix's real 560-576 rows (job a12, 2026-12-17)
+
+The strict line computes everything from the newest frame: 512 image tokens plus a 48- or 64-row text bucket, so Gemma
+sees 560 or 576 rows. `bench/a12_probe.py` times kernels inside CUDA graphs with weights streamed from DRAM;
+`bench/ladder.py` times the lane (500 calls per rung, one job, one GPU).
+
+**FP8 GEMMs (us per call; gate_up 2048 -> 32768, down 16384 -> 2048).** vLLM's CUTLASS kernel runs 128-row tiles above
+256 rows. Its 64-row SM120 configuration (`VLLM_BATCH_INVARIANT=1`) is slower, and so is every Triton tile in a sweep
+of 64/128-row tiles with split-K.
+
+| rows | gate_up: CUTLASS | cuBLAS | best Triton | CUTLASS, 64-row | down: CUTLASS | cuBLAS (the lane's) | best Triton |
+|---|---|---|---|---|---|---|---|
+| 512 | 109.3 | 108.8 | 116.6 | 152.1 | 119.5 | 67.4 | 70.2 |
+| 560 | 127.4 | 120.0 | 161.9 | 171.9 | 119.3 | 70.6 | 74.4 |
+| 576 | 127.5 | 128.4 | 135.9 | 170.6 | 115.6 | 70.1 | 72.9 |
+| 640 | 120.5 | 120.0 | 140.3 | 188.4 | 120.0 | 79.3 | 71.5 |
+
+gate_up runs at about 590 TFLOPS at 560-576 rows, and no provider or tile does better. Splitting 560 rows into 512 plus
+the rest costs more (167 us). Going from 512 to 560 rows costs 18 us per layer (about 0.3 ms over 17 layers), which only
+fewer rows would recover.
+
+**Prefix attention (8 query heads, 1 K/V head, head dim 256, us per layer).** FlashAttention-2 (the lane's) 24.3 at 560
+rows. FA4's SM120 kernel takes 23.7 with 64x64 tiles; 64x128 and 128x64 do not launch, and 128x32 takes 1,014.
+SDPA takes 27.7. FlashInfer needs nvcc, which the image does not have. All have the same error against fp32 (0.0022).
+
+**The lane (ms; vision, prefix, denoise from the stage profile; wall p50 / p99 over 500 calls).**
+
+| rung | vision | prefix | denoise | p50 | p99 |
+|---|---|---|---|---|---|
+| H2 (`weights=q1v,kernels=best,depth=skip:1,head=t1c_k2`) | 2.39 | 4.81 | 1.29 | 8.61 | 8.85 |
+| H2, depth=skip:2 | 2.38 | 4.54 | 1.30 | 8.38 | 8.72 |
+| H2, depth=skip:3 | 2.38 | 4.26 | 1.28 | 8.10 | 8.51 |
+| H2, depth=skip:5 | 2.38 | 3.72 | 1.28 | 7.54 | 7.81 |
+| H2, kernels=group | 2.44 | 4.81 | 1.28 | 8.70 | 8.93 |
+| K1 (one pass, `schedule=euler1`) | 2.38 | 4.81 | 0.54 | 7.88 | 8.00 |
+| NVFP4 MLPs, QuACK, split-K 4 (`q3ra`) | 4.58 | 4.38 | 0.67 | 9.84 | 10.08 |
+| NVFP4 MLPs, vLLM (`q3ra`) | 4.71 | 5.91 | 0.67 | 11.29 | 11.35 |
+| NVFP4 gate_up, vLLM (`q2ra`) | 4.32 | 5.58 | 0.54 | 10.51 | 10.85 |
+
+The skip rungs time the layout only: their weights are untrained, and their quality is stage 3's question. Each K/V-only
+Gemma layer saves 0.27 ms. NVFP4 MLPs save at most 0.44 ms of prefix (QuACK with split-K; SigLIP should then stay FP8),
+and vLLM's NVFP4 kernel costs 1.1 ms more than FP8.
+
+**H2 on the dev frames (the stage-2 baseline).** Real kernels: clean largest shift bound 0.047 (j6, point +0.034), perturbed
+0.043 (gripper); e_mean 0.0111 / 0.0089, ooc 1.29 / 0.65, spread 0.968 / 0.962: PASS. The fake-quantised lane is the same
+within noise (clean 0.049).
+
+**Decisions (rule fixed in the plan before the job).**
+- No lossless item saves 0.1 ms: row-aware FP8 tiles, the FA4 or FlashInfer attention, and `kernels=group` are not built.
+  Stage 1 had only SigLIP's GEMMs left to check (job `a12b`, below).
+- NVFP4 is not funded: 0.44 ms is below the 0.8 ms threshold.
+- The NVFP4 quality screen (`q2f`, `q2g`) did not run: calibrating with `depth=skip:1` never runs layer 16's MLP, so
+  GPTQ had no statistics for it. Rerun in `a12b` (below).
+- Stage 2 (`a13`) and stage 3 go ahead as planned; stage 3's gain is 0.27 ms per K/V-only layer.
+
+**Follow-up (job a12b).** SigLIP's FP8 GEMMs at 512 rows (us; the lane uses the tuned Triton kernel `triton_vit`; its
+o_proj is bf16, 9.1 us):
+
+| projection | CUTLASS | cuBLAS | lane's Triton | best Triton tile (split-K) |
+|---|---|---|---|---|
+| qkv (1152 -> 3456) | 12.3 | 12.3 | 13.0 | 12.8 |
+| o (1152 -> 1152), if FP8 | 12.0 | 8.1 | 6.2 | 6.1 |
+| fc1 (1152 -> 4304) | 12.6 | 12.6 | 13.3 | 12.9 |
+| fc2 (4304 -> 1152) | 34.6 | 19.9 | 20.5 | - (K = 16 x 269 allows no split) |
+| fc2, K padded to 4352 | 34.0 | 19.6 | 17.3 | 15.6 (128x64 tiles, split 2) |
+
+Padding fc2's K with zero columns (fc1 writes zeros there) and splitting it in two saves about 4.9 us per layer, 0.13 ms
+over 27 layers: just above the 0.1 ms bar. It changes only the summation order and needs the SigLIP fast path changed, so
+it waits behind stages 2 and 3. An FP8 o_proj would save 0.08 ms and changes numerics: not funded.
+
+NVFP4 for Gemma's MLPs without the fold and rotation (`q2fv`: gate_up and down; `q2gv`: gate_up only; GPTQ weights,
+dynamic NVFP4 activations, calibrated with `schedule=euler1`, scored on the same dev frames, with H2's head):
+
+| arm | clean e_mean | clean ooc | clean largest shift | perturbed e_mean | perturbed ooc | R1 |
+|---|---|---|---|---|---|---|
+| H2 (FP8, real kernels; a12) | 0.0111 | 1.29 | 0.047 | 0.0089 | 0.65 | PASS |
+| `q2fv` | 0.0276 | 4.39 | 0.041 | 0.0213 | 2.96 | fail (clean ooc) |
+| `q2gv` | 0.0224 | 3.63 | 0.045 | 0.0178 | 2.11 | fail (clean ooc) |
+
+Without rotation NVFP4 is far closer than `q2ra` / `q3ra` were (energy about 0.3), but it still fails untrained, and the
+lane saves at most 0.44 ms with it. It stays out of the strict line unless trained under its numerics (stage 4).
+
+## Strict 5 ms, stage 1: SigLIP's MLP on zero-padded operands (jobs a16, a16b, 2026-12-17)
+
+SigLIP's fc2 has K = 4304 = 33.6 x 128, so the lane's Triton GEMM runs a masked K tail. `PI05_VIT_FC2_PAD=1`
+(`pi05_vllm/fastpath.py` `_vit_triton`, `_vit_padded`) pads fc1's output rows and fc2's input columns to 4352 with
+zeros (fc1 bias 0, scale 1; GELU(0) = 0, so the padded codes are 0) and runs fc2 with tile 64x64x128, 5 stages.
+`bench/a16_probe.py`, one MLP block at 512 rows, 27 layers' own weights, in CUDA graphs (us per block):
+
+| path | block | vs lane's output |
+|---|---|---|
+| lane (K 4304, masked tail) | 50.8 | - |
+| K padded to 4352 | 44.4 | bit-equal |
+| K padded, fc2 split-K 2 (`vit_gemm(split=2)` + a fixed-order sum and epilogue kernel) | 45.7 | 1e-5 of elements differ by 1 bf16 ulp |
+
+The fc2 sweep (166 tiles x 1, 2 or 4 pieces) puts unsplit 64x64x128 (5 stages) first at 15.4 us, against 20.8 for the lane's
+fc2; the best split-K tile reached 16.3. a12b's 15.6 us for split-K had no bias / residual epilogue.
+
+- **Actions:** H2 on the dev frames with the flag on is bit-identical to the flag off (max |difference| 0 over all 1,280
+  samples; job a16b). The split-K version changed actions (mean |difference| 0.006) but R1 stayed within noise (clean
+  shift 0.048, e_mean 0.0114; perturbed 0.040, 0.0087), so the lane uses padding alone.
+- **Latency (ladder, H2, off / on / off / on in one container):** p50 8.64 / 8.50 / 8.65 / 8.50 ms, p99 9.06 / 8.78 / 8.91 /
+  8.76; vision 2.38 -> 2.23 ms; 754 graph nodes either way. **-0.14 ms.**
+- On in `bench/kernel_flags.sh` since 2026-12-17 12:15, with the other session's agreement; latencies measured before then ran
+  without it (`PI05_VIT_FC2_PAD=0` restores that).
+
+## Strict 5 ms, stage 2: H2's head retrained under the deployed numerics (job a13, 2026-12-17)
+
+`a13_h` has H2's head design (`t1c_k2`: 2 expert passes, learned grid, hidden 1024, 2 blocks), trained with
+`pi05_train/train_sampler.py --weights q1v --skip 1`: the training model runs q1v's dequantised FP8 weights and per-token
+FP8 activations (`pi05_train/fakequant.py`, straight-through gradients; 294 weights, 189 quantised inputs) and the prefix
+at `skip:1`, as the lane does. Targets are the original model's 8-sample teacher caches on all 126,624 frames (`t1c_k2`
+had 41,168). B200, batch 32, lr 3e-4, 16,264 steps in 90 minutes (`t1c_k2`: 11,060).
+
+Dev R1 (real kernels, `weights=q1v,kernels=best,depth=skip:1`; same dev frames and reference as a12):
+
+| head | subset | largest shift bound | e_mean | e_p95 | ooc | spread | R1 |
+|---|---|---|---|---|---|---|---|
+| `t1c_k2` (H2) | clean | 0.047 (j6, pt +0.034) | 0.0111 | 0.038 | 1.29 | 0.968 | PASS |
+| `t1c_k2` (H2) | perturbed | 0.043 (grip, pt -0.023) | 0.0089 | 0.034 | 0.65 | 0.962 | PASS |
+| `a13_h` | clean | **0.026** (j2, pt +0.010) | 0.0103 | 0.033 | 1.55 | 0.973 | PASS |
+| `a13_h` | perturbed | **0.025** (j1, pt -0.010) | 0.0083 | 0.031 | 1.18 | 0.962 | PASS |
+
+- **Go rule met** (fixed in the job header): the shift bound is 0.021 / 0.018 below H2's (rule: at least 0.01), and
+  energy is lower on both subsets. Stage 3 (`a14`) started.
+- The largest point shift halves (0.034 -> 0.010). ooc rises a little (1.29 -> 1.55, limit 3); spread is unchanged.
+- Latency is H2's: ladder p50 8.75 ms against H2's 8.69 ms in the same job (stages 2.39 / 4.88 / 1.30 ms), since only
+  the head's weights changed.
+- The training dev metric agreed: `shift_max` fell from 0.039 (step 12k) to 0.031 at the end, still falling at 90
+  minutes. This is dev only; `a13_h` has not been scored on a test set.
+
+## Strict 5 ms, stage 3: trained K/V-only Gemma layers (job a14, 2026-12-17)
+
+SwiftKV-style (arXiv 2410.03960): under `depth=skip:S` the S layers before the last project K/V from the residual stream
+the last full layer leaves. `train_distill.py --mode lora --towers kv --rank 256` trains a LoRA on exactly those layers'
+k and v (full rank for their 256 outputs) against the original model's 8-sample velocity caches on all 126,624 frames,
+from the original weights; 75 minutes each on a B200 side by side (batch 16, about 58k steps), merged on export. FP8
+artifacts recalibrated per checkpoint (`q1v_a14_s2`, `q1v_a14_s4`). Dev R1 (same reference as a12/a13):
+
+| arm | clean shift / e_mean / ooc | perturbed shift / e_mean / ooc | R1 |
+|---|---|---|---|
+| a14_s2, bf16, H2's head | 0.033 / 0.0129 / 2.09 | 0.036 / 0.0101 / 1.14 | PASS |
+| a14_s2, q1v_a14_s2 + kernels=best, H2's head | 0.031 / 0.0152 / 2.43 | **0.0405** / 0.0112 / 1.34 | PASS |
+| a14_s2, q1v_a14_s2 + kernels=best, `a13_h` | 0.041 / 0.0150 / **3.64** | 0.043 / 0.0112 / 2.56 | fail (clean ooc) |
+| a14_s4, bf16, H2's head | 0.070 / 0.0815 / 15.7 | 0.119 / 0.0587 / 11.0 | fail |
+| a14_s4, deployable, either head | 0.076-0.084 / 0.081-0.083 / 16-18 | 0.121-0.125 / 0.060 / 11-13 | fail |
+
+- **skip:2 trains to the gate; skip:4 does not.** Untrained skip:2 failed R1 (shift 0.14); trained, it passes even with
+  FP8, at 0.27 ms less than H2. skip:4's training dev energy went from 0.73 to 0.18 in 75 minutes, still far from
+  0.03.
+- **Stage 3's go rule (every shift bound at most 0.04) is missed by 0.0005** (perturbed, H2's head), so a14_s2 does
+  not go to the test set as is.
+- **Heads do not transfer between stacks.** `a13_h` lowered skip:1's shift bound by 0.02 but fails on a14_s2: it
+  learned skip:1's own FP8 offsets. Job a17 retrains the head on a14_s2 under its numerics (`--weights q1v_a14_s2
+  --skip 2`).
+
+**Job a17: the head for the a14_s2 stack.** a13's recipe on `checkpoints/a14_s2` (`--weights q1v_a14_s2 --skip 2`,
+teacher caches from the original model), 16,517 steps in 90 minutes on a B200. Dev R1, deployable arm
+`weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h`:
+
+| subset | largest shift bound | e_mean | e_p95 | ooc | spread | R1 |
+|---|---|---|---|---|---|---|
+| clean | 0.032 (j2, pt +0.013) | 0.0151 | 0.052 | 2.15 | 0.969 | PASS |
+| perturbed | 0.037 (j1, pt -0.009) | 0.0112 | 0.041 | 1.25 | 0.963 | PASS |
+
+Stage 3's go rule (every shift bound at most 0.04) is met. Latency (ladder, one container, `PI05_VIT_FC2_PAD` on):
+H2 8.50 ms p50 / 8.99 p99 (prefix 4.84 ms); A17 **8.21 / 8.47** (prefix 4.56 ms). The arm goes to the fifth test set
+once (job a15p).
+
+## Strict 5 ms, confirmation: A17 on the fifth test set (job a15p, 2026-12-17)
+
+`data/droid101_test5.npz`: 512 frames, 8 episodes from each of 16 DROID 1.0.1 shards no other split uses (32, 160, 287,
+416, 544, 672, 800, 928, 1056, 1184, 1312, 1440, 1568, 1696, 1824, 1952); its own lossless ref and null arms (job a15).
+Rule, written into `bench/a15_job.sh` before any of these frames was scored: the picked arm passes only if it passes every
+row on both subsets, scored once. Picked on dev: **A17** = `checkpoints/a14_s2` with
+`weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h` (K/V-only layers 15-17 with trained k / v, FP8, H2's head design
+retrained for this stack).
+
+| arm | subset | largest shift bound | e_mean | e_p95 | ooc | spread | R1 |
+|---|---|---|---|---|---|---|---|
+| H2 (set check) | clean | 0.048 (j6, pt +0.034) | 0.0107 | 0.037 | 1.56 | 0.967 | PASS |
+| H2 (set check) | perturbed | 0.044 (j2, pt +0.029) | 0.0098 | 0.036 | 1.09 | 0.972 | PASS |
+| **A17** | clean | 0.033 (j7, pt -0.021) | 0.0147 | 0.049 | 2.17 | 0.969 | **PASS** |
+| **A17** | perturbed | 0.039 (grip, pt +0.023) | 0.0123 | 0.048 | 1.38 | 0.968 | **PASS** |
+
+**A17 passes the fifth test set.** Latency in the same job (bench/ladder.py, 1,000 calls, `PI05_VIT_FC2_PAD` on for both):
+H2 8.53 ms p50 / 8.78 p99; **A17 8.23 / 8.48** (vision 2.23, prefix 4.59, denoise 1.31 ms). Against H2 as confirmed before
+today (8.64 ms without the fc2 padding) the strict line is 0.41 ms faster. A17 trades a little energy (e_mean 0.015 /
+0.012 against 0.011 / 0.010) and ooc (2.2 against 1.6, limit 3) for a much lower shift bound (0.033 / 0.039 against
+0.048 / 0.044), the row that limited H2 on every set. One held-out set; A17 has not been scored on test, test2, test3 or
+test4.
+
+**What the strict plan bought (stages 0-3, about $64):** 8.64 -> 8.23 ms. Measured but not worth building: 64-row FP8
+tiles, FA4 / FlashInfer prefix attention, group scales (none saves 0.1 ms at 560-576 rows); NVFP4 MLPs (0.44 ms at most on
+this card; untrained recipes fail R1); skip:4 (0.8 ms, training far off). Remaining strict levers with their measured
+ceilings: NVFP4 MLPs trained under their numerics (-0.44 ms), a one-pass expert (about -0.6 ms; a11 failed narrowly
+before numerics-aware training), skip:3 (-0.27 ms). Together about 6.9 ms; 5 ms strict would also need far fewer image
+tokens or a smaller SigLIP / Gemma, and every trained version of those failed R1 here (pooling 0.03-0.1 energy, the s1
+student 0.25).
+
+## Where s1 loses its accuracy (bench/student_swap.py, CPU, 2026-12-16)
+
+Parts of a near-teacher with the same image tokens (`a1_pool`) swapped into `s1`; 24 dev frames, 16 noises, R1's energy
+coefficient against the original model.
+
+| SigLIP | Gemma | expert | energy mean / p95 | spread |
+|---|---|---|---|---|
+| near-teacher | near-teacher | near-teacher | 0.033 / 0.076 | 1.10 |
+| s1 | s1 | s1 | 0.276 / 0.494 | 2.14 |
+| near-teacher | s1 | s1 | 0.264 / 0.437 | 2.06 |
+| near-teacher | near-teacher | s1 | 0.255 / 0.380 | 2.31 |
+| s1 | near-teacher | near-teacher | 0.372 / 0.611 | 1.88 |
+
+- **No single part is to blame.** A near-teacher's vision and prefix do not rescue s1's 8-layer expert (0.255), and s1's
+  10-layer SigLIP spoils an otherwise accurate model (0.372).
+- s1's parts were trained together, so each swap also measures their mismatch. The test rules out "only the prefix needs
+  to be better"; it does not prove that an 8-layer expert cannot be accurate.
+
 ## Student s1 in training (job 1503), and why it plateaus: CPU probes on its step-15,000 weights
 
 s1 keeps 8 of 18 Gemma/expert layers and 10 of 27 SigLIP layers, with 128 pooled image tokens. The trainer's dev

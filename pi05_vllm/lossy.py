@@ -38,7 +38,9 @@ Levers (Phases 3 and 4 of the plan; depth arrives in Phase 6):
             128 channels instead of per token (ops/vit_kernels.py, kernels=group; needs PI05_VIT_TRITON=1).
   depth     full: all 18 prefix layers; skip:N: the N layers before the (already K/V-only) last layer only project
             their K/V, all from the residual stream the last full layer leaves; the expert still reads K/V from every
-            layer. Papers #93 and #79 report collapse beyond about 3 skipped layers.
+            layer. Papers #93 and #79 report collapse beyond about 3 skipped layers. kv:A.B.C (2026-12-16): exactly
+            these layers, anywhere before the last one, only project K/V; the residual stream passes them unchanged
+            (skip:1 is kv:16). For adapters trained under it (train_distill.py --kv-only); not with freeze.
   head      none, or a trained sampler head (pi05_vllm/addons.py, results/train/<name>/head.pt): its K-pass grid and
             initial-noise scale replace schedule and noise (which must stay at their defaults), and the head maps the
             last pass's hidden state, the sample and the noise to the output.
@@ -60,6 +62,20 @@ Levers (Phases 3 and 4 of the plan; depth arrives in Phase 6):
             Gemma's self-attention (prefix), in the expert's attention to the prefix (expert) or in both. The
             prefix then runs on the Triton attention kernel (FA2 has no per-key bias). Untrained, both halves
             pool2's change to the actions (CPU probe); pi05_train/train_distill.py --prop trains with it.
+  vitdrop   none, or A:B: SigLIP layers A..B-1 do not run (3 <= A < B <= 26, at most 12 layers; patches=all, no
+            merge). SigLIP costs about 90 us per layer whatever its rows (REPORT.md, round 3); untrained, layers 15-20
+            are the least harmful to remove (REPORT.md, "Layer removal"). pi05_train/train_distill.py --vit-drop trains
+            with it.
+  vitpar    none, or A:K: SigLIP layers A..26 run in groups of K side by side (3 <= A, K = 2 or 3; patches=all, no merge,
+            no vitdrop): every layer of a group reads the group's input, and the group adds the sum of the layers' updates.
+            Layers before A, and the groups among themselves, run in order, so 3:2 makes 27 steps 15. All weights stay
+            (vitdrop removes them). Untrained it moves actions far less than dropping as few as 6 layers, but more than
+            depth=skip:2 (CPU probe, 2026-12-16, REPORT.md "Side-by-side SigLIP layers").
+            pi05_train/train_distill.py --vit-par trains with it.
+  noisekeep none, or D (with noise=G): action dimension D keeps the drawn noise unscaled, the others start from G x
+            it. For a near-binary dimension such as DROID's gripper command (D = 7; LIBERO's is 6) a smaller start
+            shifts which mode a few-pass sample lands in instead of narrowing it (a1_k1 on R1's dev frames,
+            2026-12-16: the gripper's mean shift grew steadily from noise 1 to 0.90 while the joints' barely moved).
   head and compress add their file's hash to the digest (compress also its runtime dtype, head a bf16 runtime).
 """
 
@@ -80,6 +96,16 @@ LETTERBOX_ROWS = (3, 13)  # patch rows kept for 180x320 frames resized with padd
 PROP_BIAS = 1.3828125  # lever prop: log 4 rounded to bf16, the bias a bf16 attention mask adds in the reference model
 
 
+def vit_layer_groups(n_layers: int, par: tuple[int, int] | None) -> list[list[int]]:
+    """SigLIP layer indices in running order, one list per step: [i] alone, or the K layers of a vitpar=A:K group (the
+    last group may be shorter)."""
+    if par is None:
+        return [[i] for i in range(n_layers)]
+    a, k = par
+    return [[i] for i in range(min(a, n_layers))] + [list(range(i, min(i + k, n_layers)))
+                                                     for i in range(a, n_layers, k)]
+
+
 @dataclasses.dataclass(frozen=True)
 class LossyConfig:
     schedule: str = "euler10"
@@ -95,6 +121,9 @@ class LossyConfig:
     freeze: str = "none"
     merge: str = "none"
     prop: str = "none"
+    noisekeep: str = "none"
+    vitdrop: str = "none"
+    vitpar: str = "none"
 
     def __post_init__(self):
         if self.patches not in PATCH_MODES and not PATCH_SELECTOR.fullmatch(self.patches):
@@ -112,8 +141,12 @@ class LossyConfig:
         if self.kernels != "fake" and self.weights == "bf16":
             raise ValueError(f"kernels={self.kernels} needs a quantisation artifact (weights=...)")
         m = re.fullmatch(r"skip:(\d+)", self.depth)
-        if self.depth != "full" and not (m and 1 <= int(m.group(1)) <= 12):
-            raise ValueError(f"depth must be full | skip:N (1 <= N <= 12), got {self.depth!r}")
+        kv = re.fullmatch(r"kv:(\d+(?:\.\d+)*)", self.depth)
+        ls = [int(x) for x in kv.group(1).split(".")] if kv else []
+        if kv and (ls != sorted(set(ls)) or ls[0] < 1 or self.freeze != "none"):
+            raise ValueError(f"depth=kv:A.B.C lists prefix layers from 1 on, ascending, without freeze; got {self.depth!r}")
+        if self.depth != "full" and not kv and not (m and 1 <= int(m.group(1)) <= 12):
+            raise ValueError(f"depth must be full | skip:N (1 <= N <= 12) | kv:A.B.C, got {self.depth!r}")
         try:
             g = float(self.noise)
         except ValueError:
@@ -146,6 +179,25 @@ class LossyConfig:
                 raise ValueError("prop=... needs tokens=pool2 and compress=none")
             if self.prop != "prefix" and self.schedule.startswith(("par", "picard")):
                 raise ValueError("prop=expert|both does not run with parallel-in-time schedules")
+        if self.vitdrop != "none":
+            m = re.fullmatch(r"(\d{1,2}):(\d{1,2})", self.vitdrop)
+            if not (m and 3 <= int(m.group(1)) < int(m.group(2)) <= 26 and int(m.group(2)) - int(m.group(1)) <= 12):
+                raise ValueError(f"vitdrop must be none | A:B (SigLIP layers A..B-1; 3 <= A < B <= 26, at most 12), "
+                                 f"got {self.vitdrop!r}")
+            if self.patches != "all" or self.merge != "none":
+                raise ValueError("vitdrop=A:B needs patches=all and merge=none")
+        if self.vitpar != "none":
+            m = re.fullmatch(r"(\d{1,2}):([23])", self.vitpar)
+            if not (m and 3 <= int(m.group(1)) <= 25):
+                raise ValueError(f"vitpar must be none | A:K (SigLIP layers from A on in groups of K; 3 <= A <= 25, "
+                                 f"K = 2 or 3), got {self.vitpar!r}")
+            if self.patches != "all" or self.merge != "none" or self.vitdrop != "none" or self.kernels == "group":
+                raise ValueError("vitpar=A:K needs patches=all, merge=none, vitdrop=none and kernels other than group")
+        if self.noisekeep != "none":
+            if not (re.fullmatch(r"\d{1,2}", self.noisekeep) and int(self.noisekeep) < 32):
+                raise ValueError(f"noisekeep must be none | D (an action dimension, 0 <= D < 32), got {self.noisekeep!r}")
+            if self.noise == "1" or self.head != "none":
+                raise ValueError("noisekeep=D needs noise=G (G != 1) and no head")
         if self.compress != "none" and self.tokens not in ("pool2", "learned"):
             raise ValueError(f"compress=... needs tokens=pool2 or tokens=learned, got tokens={self.tokens}")
         if self.tokens == "learned" and (self.compress == "none" or self.patches != "all"):
@@ -157,13 +209,35 @@ class LossyConfig:
 
     @property
     def skip_layers(self) -> int:
-        """Prefix layers before the last one that only project K/V (depth=skip:N), else 0."""
-        return 0 if self.depth == "full" else int(self.depth.split(":")[1])
+        """N of depth=skip:N, else 0 (kv_only_layers covers both forms)."""
+        return int(self.depth.split(":")[1]) if self.depth.startswith("skip:") else 0
+
+    def kv_only_layers(self, n_layers: int) -> frozenset[int]:
+        """The prefix layers of an n_layers model that only project K/V: the last one, and depth's."""
+        if self.depth.startswith("kv:"):
+            ls = frozenset(int(x) for x in self.depth[3:].split("."))
+            if max(ls) > n_layers - 2:
+                raise ValueError(f"depth={self.depth}: layers must lie before the last one ({n_layers - 1})")
+            return ls | {n_layers - 1}
+        return frozenset(range(n_layers - 1 - self.skip_layers, n_layers))
 
     @property
     def freeze_layer(self) -> int | None:
         """First prefix layer in which the image rows only project K/V (freeze=img:L), else None."""
         return None if self.freeze == "none" else int(self.freeze.split(":")[1])
+
+    @property
+    def vit_dropped(self) -> frozenset[int]:
+        """SigLIP layer indices that do not run (vitdrop=A:B), else empty."""
+        if self.vitdrop == "none":
+            return frozenset()
+        a, b = (int(x) for x in self.vitdrop.split(":"))
+        return frozenset(range(a, b))
+
+    @property
+    def vit_par(self) -> tuple[int, int] | None:
+        """(A, K): SigLIP layers from A on run in groups of K side by side (vitpar=A:K), else None."""
+        return None if self.vitpar == "none" else tuple(int(x) for x in self.vitpar.split(":"))
 
     @property
     def merge_layer(self) -> int | None:
@@ -204,6 +278,12 @@ class LossyConfig:
             del blob["merge"]
         if self.prop == "none":  # and proportional attention
             del blob["prop"]
+        if self.noisekeep == "none":  # and the unscaled noise dimension
+            del blob["noisekeep"]
+        if self.vitdrop == "none":  # and the dropped SigLIP layers
+            del blob["vitdrop"]
+        if self.vitpar == "none":  # and the side-by-side SigLIP layers
+            del blob["vitpar"]
         for lever in ("head", "compress"):  # and the add-ons
             if blob[lever] == "none":
                 del blob[lever]

@@ -1,0 +1,3238 @@
+{
+ "env": {
+  "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "capability": [
+   12,
+   0
+  ],
+  "sms": 188,
+  "mem_gb": 95.1,
+  "l2_bytes": 134217728,
+  "torch": "2.13.0+cu129",
+  "cuda": "12.9",
+  "slurm_job": "1353",
+  "mps_pct": null,
+  "time": "2026-12-12T05:51:15"
+ },
+ "setup": {
+  "engine_load_s": 20.0,
+  "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "iters": 10,
+  "reps": 5,
+  "pdl": true
+ },
+ "S6": {
+  "spec": "schedule=euler5,weights=q1a,kernels=best,depth=skip:1",
+  "keys": {
+   "qkv": [
+    [
+     2560,
+     1024,
+     0,
+     false
+    ]
+   ],
+   "o": [
+    [
+     1024,
+     2048,
+     0,
+     false
+    ]
+   ],
+   "gate_up": [
+    [
+     4096,
+     1024,
+     1,
+     true
+    ]
+   ],
+   "down": [
+    [
+     1024,
+     4096,
+     1,
+     false
+    ]
+   ]
+  },
+  "result": {
+   "production_ms": 3.880198287963867,
+   "tuned_ms": 3.0647903442382813,
+   "final_runs": {
+    "production": [
+     3.8713470458984376,
+     3.882761764526367,
+     3.8897281646728517,
+     3.8706687927246093,
+     3.880198287963867
+    ],
+    "tuned": [
+     3.0647552490234373,
+     3.0647903442382813,
+     3.066422462463379,
+     3.065052795410156,
+     3.0633663177490233
+    ]
+   },
+   "drift": 0.0010632028570398688,
+   "attn": [
+    [
+     16,
+     64,
+     8,
+     8,
+     2
+    ],
+    true
+   ],
+   "splitk": {
+    "2560,1024,0,0": [
+     32,
+     128,
+     8,
+     8,
+     1
+    ],
+    "1024,2048,0,0": [
+     32,
+     512,
+     4,
+     4,
+     1
+    ],
+    "4096,1024,1,1": [
+     32,
+     256,
+     4,
+     4,
+     1
+    ],
+    "1024,4096,1,0": [
+     16,
+     512,
+     8,
+     2,
+     1
+    ]
+   }
+  },
+  "measurements": [
+   {
+    "tag": "production",
+    "ms": 3.8753,
+    "deterministic": true,
+    "drift": null,
+    "ok": true
+   },
+   {
+    "tag": "splitk defaults",
+    "ms": 3.5255,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 4, 1) preload=False",
+    "ms": 3.9495,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 4, 1) preload=True",
+    "ms": 3.8456,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 4, 2) preload=False",
+    "ms": 3.6913,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 4, 2) preload=True",
+    "ms": 3.6531,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 4, 3) preload=False",
+    "ms": 3.5291,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 4, 3) preload=True",
+    "ms": 3.5134,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 8, 1) preload=False",
+    "ms": 3.9623,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 8, 1) preload=True",
+    "ms": 3.8511,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 8, 2) preload=False",
+    "ms": 3.8003,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 8, 2) preload=True",
+    "ms": 3.6978,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 8, 3) preload=False",
+    "ms": 3.5587,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 4, 8, 3) preload=True",
+    "ms": 3.536,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 4, 1) preload=False",
+    "ms": 3.8279,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 4, 1) preload=True",
+    "ms": 3.698,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 4, 2) preload=False",
+    "ms": 3.673,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 4, 2) preload=True",
+    "ms": 3.6283,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 4, 3) preload=False",
+    "ms": 3.5366,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 4, 3) preload=True",
+    "ms": 3.5517,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 8, 1) preload=False",
+    "ms": 3.7634,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 8, 1) preload=True",
+    "ms": 3.691,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 8, 2) preload=False",
+    "ms": 3.6987,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 8, 2) preload=True",
+    "ms": 3.6594,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 8, 3) preload=False",
+    "ms": 3.5632,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 8, 8, 3) preload=True",
+    "ms": 3.5567,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 4, 1) preload=False",
+    "ms": 3.7909,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 4, 1) preload=True",
+    "ms": 3.7303,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 4, 2) preload=False",
+    "ms": 3.7613,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 4, 2) preload=True",
+    "ms": 3.7178,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 4, 3) preload=False",
+    "ms": 3.6537,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 4, 3) preload=True",
+    "ms": 3.6435,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 8, 1) preload=False",
+    "ms": 3.8341,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 8, 1) preload=True",
+    "ms": 3.6409,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 8, 2) preload=False",
+    "ms": 3.8044,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 8, 2) preload=True",
+    "ms": 3.63,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 8, 3) preload=False",
+    "ms": 3.6934,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 12, 8, 3) preload=True",
+    "ms": 3.6161,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 4, 1) preload=False",
+    "ms": 3.9964,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 4, 1) preload=True",
+    "ms": 3.9394,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 4, 2) preload=False",
+    "ms": 4.0198,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 4, 2) preload=True",
+    "ms": 3.9475,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 4, 3) preload=False",
+    "ms": 3.8927,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 4, 3) preload=True",
+    "ms": 3.8729,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 8, 1) preload=False",
+    "ms": 3.9404,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 8, 1) preload=True",
+    "ms": 3.8736,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 8, 2) preload=False",
+    "ms": 3.8983,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 8, 2) preload=True",
+    "ms": 3.8473,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 8, 3) preload=False",
+    "ms": 3.8807,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 16, 8, 3) preload=True",
+    "ms": 3.8285,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 4, 1) preload=False",
+    "ms": 4.3,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 4, 1) preload=True",
+    "ms": 4.1144,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 4, 2) preload=False",
+    "ms": 4.5399,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 4, 2) preload=True",
+    "ms": 4.3179,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 4, 3) preload=False",
+    "ms": 4.3126,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 4, 3) preload=True",
+    "ms": 4.2058,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 8, 1) preload=False",
+    "ms": 3.8979,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 8, 1) preload=True",
+    "ms": 3.8506,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 8, 2) preload=False",
+    "ms": 3.8844,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 8, 2) preload=True",
+    "ms": 3.8666,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 8, 3) preload=False",
+    "ms": 3.8751,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 32, 20, 8, 3) preload=True",
+    "ms": 3.8589,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 4, 1) preload=False",
+    "ms": 3.9053,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 4, 1) preload=True",
+    "ms": 3.7554,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 4, 2) preload=False",
+    "ms": 3.6265,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 4, 2) preload=True",
+    "ms": 3.5991,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 8, 1) preload=False",
+    "ms": 3.7634,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 8, 1) preload=True",
+    "ms": 3.5931,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 8, 2) preload=False",
+    "ms": 3.5994,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 8, 2) preload=True",
+    "ms": 3.5325,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 4, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 4, 1) preload=False",
+    "ms": 3.8065,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 4, 1) preload=True",
+    "ms": 3.6941,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 4, 2) preload=False",
+    "ms": 3.6558,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 4, 2) preload=True",
+    "ms": 3.5779,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 8, 1) preload=False",
+    "ms": 3.7303,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 8, 1) preload=True",
+    "ms": 3.5242,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 8, 2) preload=False",
+    "ms": 3.612,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 8, 2) preload=True",
+    "ms": 3.5204,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 8, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 4, 1) preload=False",
+    "ms": 3.7423,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 4, 1) preload=True",
+    "ms": 3.7413,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 4, 2) preload=False",
+    "ms": 3.6584,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 4, 2) preload=True",
+    "ms": 3.7115,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 8, 1) preload=False",
+    "ms": 3.5923,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 8, 1) preload=True",
+    "ms": 3.5537,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 8, 2) preload=False",
+    "ms": 3.6465,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 8, 2) preload=True",
+    "ms": 3.5757,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 12, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 4, 1) preload=False",
+    "ms": 3.9123,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 4, 1) preload=True",
+    "ms": 4.0196,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 4, 2) preload=False",
+    "ms": 3.9255,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 4, 2) preload=True",
+    "ms": 3.9162,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 8, 1) preload=False",
+    "ms": 3.8419,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 8, 1) preload=True",
+    "ms": 3.8181,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 8, 2) preload=False",
+    "ms": 3.813,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 8, 2) preload=True",
+    "ms": 3.8118,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 16, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 4, 1) preload=False",
+    "ms": 4.2543,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 4, 1) preload=True",
+    "ms": 4.3478,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 4, 2) preload=False",
+    "ms": 4.415,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 4, 2) preload=True",
+    "ms": 4.2729,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 8, 1) preload=False",
+    "ms": 3.9064,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 8, 1) preload=True",
+    "ms": 3.9192,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 8, 2) preload=False",
+    "ms": 3.8961,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 8, 2) preload=True",
+    "ms": 3.9436,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (16, 64, 20, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 141312, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 4, 1) preload=False",
+    "ms": 4.3163,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 4, 1) preload=True",
+    "ms": 4.2143,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 4, 2) preload=False",
+    "ms": 4.1262,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 4, 2) preload=True",
+    "ms": 3.9685,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 4, 3) preload=False",
+    "ms": 3.9579,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 4, 3) preload=True",
+    "ms": 3.9022,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 8, 1) preload=False",
+    "ms": 4.3919,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 8, 1) preload=True",
+    "ms": 4.302,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 8, 2) preload=False",
+    "ms": 4.1424,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 8, 2) preload=True",
+    "ms": 4.1091,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 8, 3) preload=False",
+    "ms": 3.98,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 4, 8, 3) preload=True",
+    "ms": 3.9512,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 4, 1) preload=False",
+    "ms": 4.2787,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 4, 1) preload=True",
+    "ms": 4.162,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 4, 2) preload=False",
+    "ms": 4.1541,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 4, 2) preload=True",
+    "ms": 4.6208,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 4, 3) preload=False",
+    "ms": 3.9883,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 4, 3) preload=True",
+    "ms": 4.522,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 8, 1) preload=False",
+    "ms": 4.2598,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 8, 1) preload=True",
+    "ms": 4.1633,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 8, 2) preload=False",
+    "ms": 4.0736,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 8, 2) preload=True",
+    "ms": 3.989,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 8, 3) preload=False",
+    "ms": 4.0104,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 8, 8, 3) preload=True",
+    "ms": 3.9911,
+    "deterministic": true,
+    "drift": 0.001168220886029303,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 4, 1) preload=False",
+    "ms": 4.9662,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 4, 1) preload=True",
+    "ms": 4.8559,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 4, 2) preload=False",
+    "ms": 4.9677,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 4, 2) preload=True",
+    "ms": 4.8601,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 4, 3) preload=False",
+    "ms": 4.8259,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 4, 3) preload=True",
+    "ms": 4.7554,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 8, 1) preload=False",
+    "ms": 4.4066,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 8, 1) preload=True",
+    "ms": 4.2031,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 8, 2) preload=False",
+    "ms": 4.2378,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 8, 2) preload=True",
+    "ms": 4.1947,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 8, 3) preload=False",
+    "ms": 4.2278,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 12, 8, 3) preload=True",
+    "ms": 4.1713,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 4, 1) preload=False",
+    "ms": 5.7909,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 4, 1) preload=True",
+    "ms": 5.6389,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 4, 2) preload=False",
+    "ms": 5.6745,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 4, 2) preload=True",
+    "ms": 5.6108,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 4, 3) preload=False",
+    "ms": 5.6641,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 4, 3) preload=True",
+    "ms": 5.467,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 8, 1) preload=False",
+    "ms": 4.6573,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 8, 1) preload=True",
+    "ms": 4.592,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 8, 2) preload=False",
+    "ms": 4.6383,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 8, 2) preload=True",
+    "ms": 4.5487,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 8, 3) preload=False",
+    "ms": 4.6223,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 16, 8, 3) preload=True",
+    "ms": 4.5307,
+    "deterministic": true,
+    "drift": 0.0010715716052800417,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 4, 1) preload=False",
+    "ms": 6.9274,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 4, 1) preload=True",
+    "ms": 6.7379,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 4, 2) preload=False",
+    "ms": 6.8674,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 4, 2) preload=True",
+    "ms": 6.6869,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 4, 3) preload=False",
+    "ms": 6.8157,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 4, 3) preload=True",
+    "ms": 6.5345,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 8, 1) preload=False",
+    "ms": 5.009,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 8, 1) preload=True",
+    "ms": 4.9037,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 8, 2) preload=False",
+    "ms": 5.1067,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 8, 2) preload=True",
+    "ms": 5.0257,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 8, 3) preload=False",
+    "ms": 5.1203,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 32, 20, 8, 3) preload=True",
+    "ms": 5.0459,
+    "deterministic": true,
+    "drift": 0.0011095969239249825,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 4, 1) preload=False",
+    "ms": 4.3513,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 4, 1) preload=True",
+    "ms": 4.3388,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 4, 2) preload=False",
+    "ms": 4.0036,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 4, 2) preload=True",
+    "ms": 4.1804,
+    "deterministic": true,
+    "drift": 0.0011559128761291504,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 8, 1) preload=False",
+    "ms": 4.1754,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 8, 1) preload=True",
+    "ms": 4.0309,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 8, 2) preload=False",
+    "ms": 3.9643,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 8, 2) preload=True",
+    "ms": 3.864,
+    "deterministic": true,
+    "drift": 0.0011840418446809053,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 4, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 4, 1) preload=False",
+    "ms": 4.4389,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 4, 1) preload=True",
+    "ms": 4.3928,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 4, 2) preload=False",
+    "ms": 4.0595,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 4, 2) preload=True",
+    "ms": 4.2118,
+    "deterministic": true,
+    "drift": 0.00099579815287143,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 8, 1) preload=False",
+    "ms": 4.2383,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 8, 1) preload=True",
+    "ms": 4.019,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 8, 2) preload=False",
+    "ms": 4.0247,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 8, 2) preload=True",
+    "ms": 3.9435,
+    "deterministic": true,
+    "drift": 0.001112116500735283,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 8, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 4, 1) preload=False",
+    "ms": 4.4777,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 4, 1) preload=True",
+    "ms": 4.6008,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 4, 2) preload=False",
+    "ms": 4.8149,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 4, 2) preload=True",
+    "ms": 4.4814,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 8, 1) preload=False",
+    "ms": 4.1696,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 8, 1) preload=True",
+    "ms": 4.082,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 8, 2) preload=False",
+    "ms": 4.1437,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 8, 2) preload=True",
+    "ms": 4.1219,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 12, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 4, 1) preload=False",
+    "ms": 5.5622,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 4, 1) preload=True",
+    "ms": 5.6445,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 4, 2) preload=False",
+    "ms": 5.7354,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 4, 2) preload=True",
+    "ms": 5.6521,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 8, 1) preload=False",
+    "ms": 4.5718,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 8, 1) preload=True",
+    "ms": 4.4717,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 8, 2) preload=False",
+    "ms": 4.5124,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 8, 2) preload=True",
+    "ms": 4.5153,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 16, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 4, 1) preload=False",
+    "ms": 6.8987,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 4, 1) preload=True",
+    "ms": 7.0323,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 4, 2) preload=False",
+    "ms": 7.0295,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 4, 2) preload=True",
+    "ms": 6.8323,
+    "deterministic": true,
+    "drift": 0.0011606294428929687,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 4, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 4, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 8, 1) preload=False",
+    "ms": 4.8497,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 8, 1) preload=True",
+    "ms": 4.7925,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 8, 2) preload=False",
+    "ms": 5.2142,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 8, 2) preload=True",
+    "ms": 4.8336,
+    "deterministic": true,
+    "drift": 0.001170088886283338,
+    "ok": true
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 8, 3) preload=False",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "1 attn (32, 64, 20, 8, 3) preload=True",
+    "error": "OutOfResources: out of resource: shared memory, Required: 151552, Hardware limit: 101376. Reducing block sizes or `num_stages` may help."
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 128, 8, 2, 1)",
+    "ms": 3.6537,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 128, 8, 4, 1)",
+    "ms": 3.6286,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 128, 8, 8, 1)",
+    "ms": 3.6453,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 256, 4, 2, 1)",
+    "ms": 3.554,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 256, 4, 4, 1)",
+    "ms": 3.516,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 256, 4, 8, 1)",
+    "ms": 3.6512,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 512, 2, 2, 1)",
+    "ms": 3.558,
+    "deterministic": true,
+    "drift": 0.0010697857942432165,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 512, 2, 4, 1)",
+    "ms": 3.594,
+    "deterministic": true,
+    "drift": 0.0010697857942432165,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 512, 2, 8, 1)",
+    "ms": 3.526,
+    "deterministic": true,
+    "drift": 0.0010697857942432165,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 1024, 1, 4, 1)",
+    "ms": 3.547,
+    "deterministic": true,
+    "drift": 0.0011555543169379234,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (16, 1024, 1, 8, 1)",
+    "ms": 3.5926,
+    "deterministic": true,
+    "drift": 0.0011555543169379234,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 64, 16, 2, 1)",
+    "ms": 4.2855,
+    "deterministic": true,
+    "drift": 0.0010066651739180088,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 64, 16, 4, 1)",
+    "ms": 3.6795,
+    "deterministic": true,
+    "drift": 0.0010066651739180088,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 64, 16, 8, 1)",
+    "ms": 3.6546,
+    "deterministic": true,
+    "drift": 0.0010066651739180088,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 128, 8, 2, 1)",
+    "ms": 3.8033,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 128, 8, 4, 1)",
+    "ms": 3.5877,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 128, 8, 8, 1)",
+    "ms": 3.4733,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 256, 4, 2, 1)",
+    "ms": 3.5555,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 256, 4, 4, 1)",
+    "ms": 3.5234,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 256, 4, 8, 1)",
+    "ms": 3.5495,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 512, 2, 4, 1)",
+    "ms": 3.513,
+    "deterministic": true,
+    "drift": 0.0010697857942432165,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (32, 512, 2, 8, 1)",
+    "ms": 3.5788,
+    "deterministic": true,
+    "drift": 0.0010697857942432165,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 64, 16, 2, 1)",
+    "ms": 4.5499,
+    "deterministic": true,
+    "drift": 0.0010066651739180088,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 64, 16, 4, 1)",
+    "ms": 4.2762,
+    "deterministic": true,
+    "drift": 0.0010066651739180088,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 64, 16, 8, 1)",
+    "ms": 3.6647,
+    "deterministic": true,
+    "drift": 0.0010066651739180088,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 128, 8, 2, 1)",
+    "ms": 3.7784,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 128, 8, 4, 1)",
+    "ms": 3.7544,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 128, 8, 8, 1)",
+    "ms": 3.5506,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 256, 4, 4, 1)",
+    "ms": 3.5762,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 qkv 2560,1024,0,0 (64, 256, 4, 8, 1)",
+    "ms": 3.508,
+    "deterministic": true,
+    "drift": 0.0010806971695274115,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 64, 32, 2, 1)",
+    "ms": 3.7585,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 64, 32, 4, 1)",
+    "ms": 3.6466,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 64, 32, 8, 1)",
+    "ms": 3.6859,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 128, 16, 2, 1)",
+    "ms": 3.5295,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 128, 16, 4, 1)",
+    "ms": 3.5027,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 128, 16, 8, 1)",
+    "ms": 3.4949,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 256, 8, 2, 1)",
+    "ms": 3.4664,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 256, 8, 4, 1)",
+    "ms": 3.4076,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 256, 8, 8, 1)",
+    "ms": 3.4344,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 512, 4, 2, 1)",
+    "ms": 3.4479,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 512, 4, 4, 1)",
+    "ms": 3.4673,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 512, 4, 8, 1)",
+    "ms": 3.4715,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 1024, 2, 4, 1)",
+    "ms": 3.4847,
+    "deterministic": true,
+    "drift": 0.00114960758946836,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (16, 1024, 2, 8, 1)",
+    "ms": 3.4423,
+    "deterministic": true,
+    "drift": 0.00114960758946836,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 64, 32, 2, 1)",
+    "ms": 4.1749,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 64, 32, 4, 1)",
+    "ms": 3.651,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 64, 32, 8, 1)",
+    "ms": 3.5146,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 128, 16, 2, 1)",
+    "ms": 3.6816,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 128, 16, 4, 1)",
+    "ms": 3.4956,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 128, 16, 8, 1)",
+    "ms": 3.4225,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 256, 8, 2, 1)",
+    "ms": 3.5102,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 256, 8, 4, 1)",
+    "ms": 3.421,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 256, 8, 8, 1)",
+    "ms": 3.4152,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 512, 4, 4, 1)",
+    "ms": 3.3656,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (32, 512, 4, 8, 1)",
+    "ms": 3.4376,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 64, 32, 2, 1)",
+    "ms": 4.6236,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 64, 32, 4, 1)",
+    "ms": 4.4761,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 64, 32, 8, 1)",
+    "ms": 3.8417,
+    "deterministic": true,
+    "drift": 0.001051587052643299,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 128, 16, 2, 1)",
+    "ms": 3.7133,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 128, 16, 4, 1)",
+    "ms": 3.7654,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 128, 16, 8, 1)",
+    "ms": 3.4807,
+    "deterministic": true,
+    "drift": 0.0011402711970731616,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 256, 8, 4, 1)",
+    "ms": 3.5204,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 o 1024,2048,0,0 (64, 256, 8, 8, 1)",
+    "ms": 3.3974,
+    "deterministic": true,
+    "drift": 0.0011318764882162213,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 128, 8, 2, 1)",
+    "ms": 3.3721,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 128, 8, 4, 1)",
+    "ms": 3.4998,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 128, 8, 8, 1)",
+    "ms": 3.8768,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 256, 4, 2, 1)",
+    "ms": 3.1892,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 256, 4, 4, 1)",
+    "ms": 3.3517,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 256, 4, 8, 1)",
+    "ms": 3.7305,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 512, 2, 4, 1)",
+    "ms": 3.5828,
+    "deterministic": true,
+    "drift": 0.001118475804105401,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (16, 512, 2, 8, 1)",
+    "ms": 4.2473,
+    "deterministic": true,
+    "drift": 0.001118475804105401,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 64, 16, 2, 1)",
+    "ms": 4.4462,
+    "deterministic": true,
+    "drift": 0.0010832423577085137,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 64, 16, 4, 1)",
+    "ms": 3.8141,
+    "deterministic": true,
+    "drift": 0.0010832423577085137,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 64, 16, 8, 1)",
+    "ms": 3.7264,
+    "deterministic": true,
+    "drift": 0.0010832423577085137,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 128, 8, 2, 1)",
+    "ms": 3.5503,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 128, 8, 4, 1)",
+    "ms": 3.2258,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 128, 8, 8, 1)",
+    "ms": 3.3704,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 256, 4, 4, 1)",
+    "ms": 3.1436,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (32, 256, 4, 8, 1)",
+    "ms": 3.2596,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (64, 64, 16, 2, 1)",
+    "ms": 4.8115,
+    "deterministic": true,
+    "drift": 0.0010832423577085137,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (64, 64, 16, 4, 1)",
+    "ms": 4.5817,
+    "deterministic": true,
+    "drift": 0.0010832423577085137,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (64, 64, 16, 8, 1)",
+    "ms": 3.6388,
+    "deterministic": true,
+    "drift": 0.0010832423577085137,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (64, 128, 8, 4, 1)",
+    "ms": 3.6783,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,1,1 (64, 128, 8, 8, 1)",
+    "ms": 3.3642,
+    "deterministic": true,
+    "drift": 0.0011628151405602694,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 128, 32, 2, 1)",
+    "ms": 3.516,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 128, 32, 4, 1)",
+    "ms": 3.3088,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 128, 32, 8, 1)",
+    "ms": 3.4317,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 256, 16, 2, 1)",
+    "ms": 3.3695,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 256, 16, 4, 1)",
+    "ms": 3.1463,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 256, 16, 8, 1)",
+    "ms": 3.367,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 512, 8, 2, 1)",
+    "ms": 3.1206,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 512, 8, 4, 1)",
+    "ms": 3.357,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 512, 8, 8, 1)",
+    "ms": 3.1795,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 1024, 4, 4, 1)",
+    "ms": 3.3143,
+    "deterministic": true,
+    "drift": 0.0011211493983864784,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (16, 1024, 4, 8, 1)",
+    "ms": 3.3253,
+    "deterministic": true,
+    "drift": 0.0011211493983864784,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 64, 64, 2, 1)",
+    "ms": 4.5032,
+    "deterministic": true,
+    "drift": 0.0010460768826305866,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 64, 64, 4, 1)",
+    "ms": 3.7504,
+    "deterministic": true,
+    "drift": 0.0010460768826305866,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 64, 64, 8, 1)",
+    "ms": 3.6396,
+    "deterministic": true,
+    "drift": 0.0010460768826305866,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 128, 32, 2, 1)",
+    "ms": 3.7492,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 128, 32, 4, 1)",
+    "ms": 3.5883,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 128, 32, 8, 1)",
+    "ms": 3.3549,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 256, 16, 2, 1)",
+    "ms": 3.5057,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 256, 16, 4, 1)",
+    "ms": 3.407,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 256, 16, 8, 1)",
+    "ms": 3.2684,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 512, 8, 4, 1)",
+    "ms": 3.2152,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (32, 512, 8, 8, 1)",
+    "ms": 3.3229,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 64, 64, 2, 1)",
+    "ms": 4.9048,
+    "deterministic": true,
+    "drift": 0.0010460768826305866,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 64, 64, 4, 1)",
+    "ms": 5.0766,
+    "deterministic": true,
+    "drift": 0.0010460768826305866,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 64, 64, 8, 1)",
+    "ms": 3.8792,
+    "deterministic": true,
+    "drift": 0.0010460768826305866,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 128, 32, 2, 1)",
+    "ms": 3.9142,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 128, 32, 4, 1)",
+    "ms": 3.9366,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 128, 32, 8, 1)",
+    "ms": 3.3184,
+    "deterministic": true,
+    "drift": 0.001068559125997126,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 256, 16, 4, 1)",
+    "ms": 3.6221,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,1,0 (64, 256, 16, 8, 1)",
+    "ms": 3.3044,
+    "deterministic": true,
+    "drift": 0.001094586681574583,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 4, 4, 3) preload=True",
+    "ms": 3.1222,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 64, 8, 8, 2) preload=True",
+    "ms": 3.0635,
+    "deterministic": true,
+    "drift": 0.0010632028570398688,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 64, 8, 8, 1) preload=True",
+    "ms": 3.1039,
+    "deterministic": true,
+    "drift": 0.0010632028570398688,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 4, 4, 3) preload=False",
+    "ms": 3.128,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 64, 4, 8, 2) preload=True",
+    "ms": 3.1106,
+    "deterministic": true,
+    "drift": 0.0011138708796352148,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 4, 8, 3) preload=True",
+    "ms": 3.158,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 8, 4, 3) preload=False",
+    "ms": 3.1175,
+    "deterministic": true,
+    "drift": 0.0011301012709736824,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 8, 4, 3) preload=True",
+    "ms": 3.1289,
+    "deterministic": true,
+    "drift": 0.0011301012709736824,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 64, 12, 8, 1) preload=True",
+    "ms": 3.2011,
+    "deterministic": true,
+    "drift": 0.0011789482086896896,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 8, 8, 3) preload=True",
+    "ms": 3.1444,
+    "deterministic": true,
+    "drift": 0.0011301012709736824,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 4, 8, 3) preload=False",
+    "ms": 3.1603,
+    "deterministic": true,
+    "drift": 0.0011753396829590201,
+    "ok": true
+   },
+   {
+    "tag": "3 attn (16, 32, 8, 8, 3) preload=False",
+    "ms": 3.1444,
+    "deterministic": true,
+    "drift": 0.0011301012709736824,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8713,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.0648,
+    "deterministic": true,
+    "drift": 0.0010632028570398688,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8828,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.0648,
+    "deterministic": true,
+    "drift": 0.0010632028570398688,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8897,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.0664,
+    "deterministic": true,
+    "drift": 0.0010632028570398688,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8707,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.0651,
+    "deterministic": true,
+    "drift": 0.0010632028570398688,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8802,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.0634,
+    "deterministic": true,
+    "drift": 0.0010632028570398688,
+    "ok": true
+   }
+  ]
+ },
+ "splitk": {
+  "2560,1024,0,0": [
+   32,
+   128,
+   8,
+   8,
+   1
+  ],
+  "1024,2048,0,0": [
+   32,
+   512,
+   4,
+   4,
+   1
+  ],
+  "4096,1024,1,1": [
+   32,
+   256,
+   4,
+   4,
+   1
+  ],
+  "1024,4096,1,0": [
+   16,
+   512,
+   8,
+   2,
+   1
+  ],
+  "4096,1024,0,1": [
+   64,
+   64,
+   16,
+   8,
+   1
+  ],
+  "1024,4096,0,0": [
+   16,
+   512,
+   8,
+   8,
+   1
+  ]
+ },
+ "attn": {
+  "config": [
+   16,
+   64,
+   8,
+   8,
+   2
+  ],
+  "preload": true
+ },
+ "L1": {
+  "spec": "lossless",
+  "keys": {
+   "qkv": [
+    [
+     2560,
+     1024,
+     0,
+     false
+    ]
+   ],
+   "o": [
+    [
+     1024,
+     2048,
+     0,
+     false
+    ]
+   ],
+   "gate_up": [
+    [
+     4096,
+     1024,
+     0,
+     true
+    ]
+   ],
+   "down": [
+    [
+     1024,
+     4096,
+     0,
+     false
+    ]
+   ]
+  },
+  "result": {
+   "production_ms": 7.198483276367187,
+   "tuned_ms": 7.243030548095703,
+   "final_runs": {
+    "production": [
+     7.279264068603515,
+     7.294671630859375,
+     7.1972190856933596,
+     7.190764617919922,
+     7.198483276367187
+    ],
+    "tuned": [
+     7.244172668457031,
+     7.242256164550781,
+     7.239933013916016,
+     7.24354248046875,
+     7.243030548095703
+    ]
+   },
+   "drift": 0.000575434067286551,
+   "attn": [
+    [
+     16,
+     64,
+     8,
+     8,
+     2
+    ],
+    true
+   ],
+   "splitk": {
+    "2560,1024,0,0": [
+     32,
+     128,
+     8,
+     8,
+     1
+    ],
+    "1024,2048,0,0": [
+     32,
+     512,
+     4,
+     4,
+     1
+    ],
+    "4096,1024,0,1": [
+     64,
+     64,
+     16,
+     8,
+     1
+    ],
+    "1024,4096,0,0": [
+     16,
+     512,
+     8,
+     8,
+     1
+    ]
+   }
+  },
+  "measurements": [
+   {
+    "tag": "production",
+    "ms": 7.3863,
+    "deterministic": true,
+    "drift": null,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 128, 8, 2, 1)",
+    "ms": 9.1485,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 128, 8, 4, 1)",
+    "ms": 7.7908,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 128, 8, 8, 1)",
+    "ms": 7.7538,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 256, 4, 2, 1)",
+    "ms": 9.0462,
+    "deterministic": true,
+    "drift": 0.0005949137266725302,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 256, 4, 4, 1)",
+    "ms": 8.7993,
+    "deterministic": true,
+    "drift": 0.0005949137266725302,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 256, 4, 8, 1)",
+    "ms": 8.4516,
+    "deterministic": true,
+    "drift": 0.0005949137266725302,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 512, 2, 4, 1)",
+    "ms": 9.2672,
+    "deterministic": true,
+    "drift": 0.0006035572150722146,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (16, 512, 2, 8, 1)",
+    "ms": 8.2312,
+    "deterministic": true,
+    "drift": 0.0006035572150722146,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 64, 16, 2, 1)",
+    "ms": 8.1486,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 64, 16, 4, 1)",
+    "ms": 8.0085,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 64, 16, 8, 1)",
+    "ms": 8.0966,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 128, 8, 2, 1)",
+    "ms": 9.0069,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 128, 8, 4, 1)",
+    "ms": 9.2027,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 128, 8, 8, 1)",
+    "ms": 9.2812,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 256, 4, 4, 1)",
+    "ms": 9.7331,
+    "deterministic": true,
+    "drift": 0.0005949137266725302,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (32, 256, 4, 8, 1)",
+    "ms": 9.2625,
+    "deterministic": true,
+    "drift": 0.0005949137266725302,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (64, 64, 16, 2, 1)",
+    "ms": 9.6024,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (64, 64, 16, 4, 1)",
+    "ms": 8.6971,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (64, 64, 16, 8, 1)",
+    "ms": 7.4627,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (64, 128, 8, 4, 1)",
+    "ms": 8.1577,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 gate_up 4096,1024,0,1 (64, 128, 8, 8, 1)",
+    "ms": 9.2153,
+    "deterministic": true,
+    "drift": 0.0005716196610592306,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 128, 32, 2, 1)",
+    "ms": 7.6652,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 128, 32, 4, 1)",
+    "ms": 7.9549,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 128, 32, 8, 1)",
+    "ms": 7.5988,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 256, 16, 2, 1)",
+    "ms": 7.6655,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 256, 16, 4, 1)",
+    "ms": 7.4587,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 256, 16, 8, 1)",
+    "ms": 7.4305,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 512, 8, 2, 1)",
+    "ms": 8.3251,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 512, 8, 4, 1)",
+    "ms": 7.9955,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 512, 8, 8, 1)",
+    "ms": 7.3951,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 1024, 4, 4, 1)",
+    "ms": 7.9623,
+    "deterministic": true,
+    "drift": 0.000616462726611644,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (16, 1024, 4, 8, 1)",
+    "ms": 7.6727,
+    "deterministic": true,
+    "drift": 0.000616462726611644,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 64, 64, 2, 1)",
+    "ms": 10.1832,
+    "deterministic": true,
+    "drift": 0.0006014591781422496,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 64, 64, 4, 1)",
+    "ms": 9.099,
+    "deterministic": true,
+    "drift": 0.0006014591781422496,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 64, 64, 8, 1)",
+    "ms": 8.1663,
+    "deterministic": true,
+    "drift": 0.0006014591781422496,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 128, 32, 2, 1)",
+    "ms": 8.7512,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 128, 32, 4, 1)",
+    "ms": 7.7354,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 128, 32, 8, 1)",
+    "ms": 7.7724,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 256, 16, 2, 1)",
+    "ms": 7.9336,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 256, 16, 4, 1)",
+    "ms": 7.688,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 256, 16, 8, 1)",
+    "ms": 8.1422,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 512, 8, 4, 1)",
+    "ms": 9.1388,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (32, 512, 8, 8, 1)",
+    "ms": 7.8801,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 64, 64, 2, 1)",
+    "ms": 11.4713,
+    "deterministic": true,
+    "drift": 0.0006014591781422496,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 64, 64, 4, 1)",
+    "ms": 11.5045,
+    "deterministic": true,
+    "drift": 0.0006014591781422496,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 64, 64, 8, 1)",
+    "ms": 8.9466,
+    "deterministic": true,
+    "drift": 0.0006014591781422496,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 128, 32, 2, 1)",
+    "ms": 9.9337,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 128, 32, 4, 1)",
+    "ms": 9.2807,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 128, 32, 8, 1)",
+    "ms": 7.9125,
+    "deterministic": true,
+    "drift": 0.0006071144598536193,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 256, 16, 4, 1)",
+    "ms": 7.7619,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "2 down 1024,4096,0,0 (64, 256, 16, 8, 1)",
+    "ms": 7.6468,
+    "deterministic": true,
+    "drift": 0.0006314959609881043,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 7.2793,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 7.2442,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 7.2947,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 7.2423,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 7.1972,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 7.2399,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 7.1908,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 7.2435,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 7.1985,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 7.243,
+    "deterministic": true,
+    "drift": 0.000575434067286551,
+    "ok": true
+   }
+  ]
+ }
+}

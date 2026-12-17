@@ -2570,4 +2570,42 @@ Part 1 merges two independently compiled 124-paper lists. One was built from Sem
 
 ---
 
+## Addendum (16 December 2026): general papers used in this project
+
+Not VLA papers and not counted in the 306. Titles and authors from arXiv; no citation counts collected.
+
+### A1. Leveraging the true depth of LLMs
+
+**Authors:** Ramón Calvo González, Daniele Paliotta, Matteo Pagliardini, Martin Jaggi, François Fleuret
+
+**Year:** 2025 · **arXiv:** [2502.02790](https://arxiv.org/abs/2502.02790)
+
+**Summary:** Consecutive transformer layers run in parallel pairs without retraining: 1.19x throughput on Llama 2 7B for a 1.5% average accuracy loss. Tested here on SigLIP (`vitpar`): 1.27x per pair, 0.37 ms per call, and a larger change in actions than skipping two Gemma layers.
+
+### A2. SNLP: Layer-Parallel Inference via Structured Newton Corrections
+
+**Authors:** Ligong Han, Kai Xu, Hao Wang, Akash Srivastava
+
+**Year:** 2026 · **arXiv:** [2605.17842](https://arxiv.org/abs/2605.17842)
+
+**Summary:** Treats the hidden states across layers as the solution of a nonlinear equation and solves it with parallel Newton-style updates, with training that makes the cheap updates stable. Related here to running SigLIP layers side by side from an earlier frame's hidden states.
+
+### A3. FlashFormer: Whole-Model Kernels for Efficient Low-Batch Inference
+
+**Authors:** Aniruddha Nrusimha, William Brandon, Mayank Mishra, Yikang Shen, Rameswar Panda, Jonathan Ragan-Kelley, Yoon Kim
+
+**Year:** 2025 · **arXiv:** [2505.22758](https://arxiv.org/abs/2505.22758)
+
+**Summary:** Fuses a whole transformer forward pass into one kernel to avoid launch overhead and memory stalls at low batch. Aimed at decoding; this project's prefix pass is limited by arithmetic instead (REPORT.md).
+
+### A4. When Better Teachers Don't Make Better Students: Revisiting Knowledge Distillation for CLIP Models in VQA
+
+**Authors:** Pume Tuchinda, Parinthapat Pengpun, Romrawin Chumpu, Patomporn Payoungkhamdee, Sarana Nutanong, Peerat Limkonchotiwat
+
+**Year:** 2025 · **arXiv:** [2511.17886](https://arxiv.org/abs/2511.17886)
+
+**Summary:** A systematic study of distilling CLIP-style vision encoders that finds stronger teachers do not reliably give better students. A caution for shrinking SigLIP.
+
+---
+
 *Citation counts are as retrieved and are not re-verified continuously. arXiv links point to the abstract pages.*

@@ -190,7 +190,8 @@ def export_parallel(fits: dict[str, dict], meta: dict | None = None) -> list[str
 
 
 def get_schedule(spec: str | Schedule) -> Schedule:
-    """'euler<N>', 'picard<P>', 'warp<N>s<SSS>[b<BBB>]' (warp()), or the name of a fitted schedule in results/sampler_fits.json (non-uniform steps) or
+    """'euler<N>', 'picard<P>', 'warp<N>s<SSS>[b<BBB>]' (warp()), 'once<TTT>' (one pass at t = TTT / 100 that returns x - v; the
+    difference policy's, pi05_vllm/difference.py), or the name of a fitted schedule in results/sampler_fits.json (non-uniform steps) or
     results/parallel_fits.json (parallel in time)."""
     if isinstance(spec, (FlowSchedule, ParallelSchedule)):
         return spec
@@ -200,6 +201,9 @@ def get_schedule(spec: str | Schedule) -> Schedule:
     m = re.fullmatch(r"warp(\d+)s(\d{3})(?:b(\d{3}))?", spec)
     if m:
         return warp(int(m.group(1)), int(m.group(2)) / 100, int(m.group(3) or 0) / 100)
+    m = re.fullmatch(r"once(\d{3})", spec)
+    if m:
+        return FlowSchedule(spec, (int(m.group(1)) / 100,), (-1.0,), (0.0,))
     if PARALLEL_FITS_FILE.exists():
         fits = json.loads(PARALLEL_FITS_FILE.read_text())
         if spec in fits:

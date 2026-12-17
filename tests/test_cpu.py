@@ -1188,7 +1188,7 @@ def test_skinny_weight_packing():
         SkinnyWeight.from_codes(codes, scales, "nvfp4", "cpu")
 
 
-def _run_prefix_layers(monkeypatch, n_layers=6, skip=0, fp8_ops=False):
+def _run_prefix_layers(monkeypatch, n_layers=6, skip=0, fp8_ops=False, fp8_qkv=False, depth=None):
     """Pi05FastPath._prefix_layers on stand-ins that log their calls (kernels replaced by recording fakes)."""
     import types
 
@@ -1234,14 +1234,16 @@ def _run_prefix_layers(monkeypatch, n_layers=6, skip=0, fp8_ops=False):
             mlp.gate_up_proj._pi05_kernel = Op("gate_up", i)
             mlp.down_proj._pi05_kernel = Op("down", i)
         attn = types.SimpleNamespace(qkv_proj=linear("qkv", i), o_proj=linear("o", i))
+        if fp8_qkv:
+            attn.qkv_proj._pi05_kernel = Op("qkv", i)
         layers.append(types.SimpleNamespace(self_attn=attn, mlp=mlp, kv_only=i == n_layers - 1))
     me = types.SimpleNamespace(
         positions=torch.zeros(8, dtype=torch.long), n_img=4, prefix=types.SimpleNamespace(
             rope_cos=None, rope_sin=None, layers=layers),
         attn=_Attn(log), slot_len=None, stash_key="k", pdl=False,
-        lossy=LossyConfig(depth=f"skip:{skip}" if skip else "full"), eps=1e-6, num_heads=8, head_dim=256,
+        lossy=LossyConfig(depth=depth or (f"skip:{skip}" if skip else "full")), eps=1e-6, num_heads=8, head_dim=256,
         w32=[(torch.full((1,), 100 + i), torch.full((1,), 200 + i)) for i in range(n_layers)],
-        prefix_triton=False, prefix_triton_fp8=False)
+        prefix_triton=False, prefix_triton_fp8=False, record_h=None)
     me._prefix_linear = types.MethodType(fp.Pi05FastPath._prefix_linear, me)
     me._prefix_gemm_q = types.MethodType(fp.Pi05FastPath._prefix_gemm_q, me)
     fp.Pi05FastPath._prefix_layers(me, torch.ones(8, 4), 4)
@@ -1292,6 +1294,21 @@ def test_prefix_layers_control_flow(monkeypatch):
     got = _run_prefix_layers(monkeypatch, n, fp8_ops=True)
     assert ("norm_fp8", 200, "add") in got and ("gate_up_q", 0) in got and ("gelu_fp8",) in got
     assert ("down_q", 4) in got and not any(c[0] in ("gate_up", "down", "gelu") for c in got)
+
+    # depth=kv: the same layers as skip:2, then layers in the middle (the update is added once, at the next norm)
+    assert _run_prefix_layers(monkeypatch, n, depth="kv:3.4") == expected
+    got = _run_prefix_layers(monkeypatch, n, depth="kv:1.2.4")
+    assert got == full_layer(0) + [("norm", 101, "add"), ("qkv", 1), ("kv", 1), ("norm", 102, "noadd"), ("qkv", 2),
+                                   ("kv", 2), ("norm", 103, "noadd")] + full_layer(3)[1:] + [
+        ("norm", 104, "add"), ("qkv", 4), ("kv", 4), ("norm", 105, "noadd"), ("qkv", 5), ("kv", 5)]
+
+    # FP8 qkv installed (class prefix_qkv): the same norms and adds, quantising, in every layer
+    for skip in (0, 2):
+        plain = _run_prefix_layers(monkeypatch, n, skip=skip)
+        got = _run_prefix_layers(monkeypatch, n, skip=skip, fp8_qkv=True)
+        want = [(("norm_fp8",) + c[1:]) if c[0] == "norm" and c[1] < 200 else ("qkv_q", c[1]) if c[0] == "qkv" else c
+                for c in plain]
+        assert got == want
 
 
 def test_addons_match_fast_lane(tmp_path):
@@ -1470,7 +1487,8 @@ def test_compressor_layouts(tmp_path, monkeypatch):
     c = LossyConfig.parse("tokens=pool2,compress=t2_old")
     blob = {**dataclasses.asdict(c), "schedule_digest": get_schedule(c.schedule).digest(),
             "compress_digest": addons.artifact_digest("compress", "t2_old")}
-    for key in ("kernels", "depth", "noise", "head", "head_dtype", "freeze", "merge", "prop", "weights"):
+    for key in ("kernels", "depth", "noise", "head", "head_dtype", "freeze", "merge", "prop", "noisekeep", "vitdrop",
+                "vitpar", "weights"):
         del blob[key]
     fp32 = hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()[:12]
     blob["compress_dtype"] = "bf16"
@@ -1826,6 +1844,49 @@ def test_online_targets_follow_the_teachers_euler10_trajectory():
     assert not torch.allclose(x_on[:, 2, -1], eps[:, 2])  # the third sample follows the teacher
 
 
+def test_online_endpoints_are_the_teachers_euler10_samples_from_fresh_noise():
+    """pi05_train/train_distill.py online_endpoints (--objective endpoint --targets online): fresh noise and the
+    teacher's euler10 sample from each noise, computed with the adapters off and without gradient."""
+    import contextlib
+
+    import torch
+
+    from pi05_train.train_distill import online_endpoints
+    from pi05_vllm.sampler import get_schedule
+
+    class Teacher:
+        horizon, action_dim = 3, 4
+        lora = {"expert": "adapters"}
+
+        def velocity(self, kv, valid, pos0, x, t, bias=None):
+            assert not self.lora and not torch.is_grad_enabled()  # the teacher's own weights, no graph
+            return 0.5 * x + t[..., None, None] + pos0[:, None, None, None]
+
+    class D:
+        teacher = Teacher()
+
+        @contextlib.contextmanager
+        def teacher_view(self):  # as Distilled.teacher_view
+            saved, self.teacher.lora = self.teacher.lora, {}
+            try:
+                yield self.teacher
+            finally:
+                self.teacher.lora = saved
+
+    feats = (None, None, None, None, None, torch.tensor([1.0, 2.0]), None)
+    torch.manual_seed(0)
+    noise, x0 = online_endpoints(D(), feats, 2, 5)
+    torch.manual_seed(0)
+    want_noise = torch.randn(2, 5, 3, 4)
+    x = want_noise.clone()
+    sch = get_schedule("euler10")
+    for tk, hk in zip(sch.times, sch.steps):
+        x = x + hk * (0.5 * x + tk + feats[5][:, None, None, None])
+    assert noise.shape == x0.shape == (2, 5, 3, 4)
+    assert torch.equal(noise, want_noise) and torch.allclose(x0, x, atol=1e-6)
+    assert D.teacher.lora == {"expert": "adapters"}  # restored
+
+
 def test_augment_images_matches_openpis_recipe_shape():
     """pi05_train/data.py augment_images: p = 0 leaves the frames alone; p = 1 changes every frame, keeps uint8 and
     shape, moves only the exterior camera geometrically (a flat wrist image stays flat: photometric only), and is
@@ -2002,3 +2063,1006 @@ def test_project_path_maps_saved_absolute_paths_into_this_root(tmp_path, monkeyp
     assert qa.project_path("/nonexistent/checkpoints/missing") == pathlib.Path("/nonexistent/checkpoints/missing")
     assert qa.project_path("checkpoints/pi05_droid_vllm") == pathlib.Path("checkpoints/pi05_droid_vllm")
     assert qa.project_path(tmp_path / "checkpoints/pi05_droid_vllm") == tmp_path / "checkpoints/pi05_droid_vllm"
+
+
+def test_noisekeep_lever_validates_and_changes_the_digest():
+    """noisekeep=D keeps one action dimension's noise unscaled under noise=G (2026-12-16, a1_k1's gripper)."""
+    from pi05_vllm.lossy import LossyConfig
+
+    base = LossyConfig.parse("schedule=euler1,noise=0.93")
+    keep = LossyConfig.parse("schedule=euler1,noise=0.93,noisekeep=7")
+    assert keep.noisekeep == "7" and base.digest() != keep.digest()
+    assert LossyConfig.parse("schedule=euler1,noise=0.93,noisekeep=none").digest() == base.digest()
+    for bad in ("noise=1,noisekeep=7", "noise=0.93,noisekeep=32", "noise=0.93,noisekeep=x",
+                "head=t1c_k2,noisekeep=7"):
+        with pytest.raises(ValueError):
+            LossyConfig.parse(bad)
+
+
+def test_train_distill_letterbox_matches_the_fast_lane_layout():
+    """--patches letterbox: SigLIP's kept patches and their RoPE positions are the fast lane's (enc_pos)."""
+    import torch
+
+    from pi05_train.train_distill import letterbox_patches, letterbox_positions
+    from pi05_vllm.lossy import LossyConfig
+
+    r0, r1 = LossyConfig.parse("patches=letterbox").patch_rows(16)
+    want = np.concatenate([c * 256 + np.arange(r0 * 16, r1 * 16) for c in range(2)])  # fastpath.py enc_pos
+    assert letterbox_patches(torch.device("cpu")).tolist() == list(range(r0 * 16, r1 * 16))
+    assert letterbox_positions(2, torch.device("cpu")).long().tolist() == want.tolist()
+
+
+def test_vitdrop_lever_validates_and_lists_layers():
+    """vitdrop=A:B drops SigLIP layers A..B-1 (2026-12-16): range checks, patches=all and no merge, digest."""
+    from pi05_vllm.lossy import LossyConfig
+
+    c = LossyConfig.parse("tokens=pool2,vitdrop=15:21")
+    assert c.vit_dropped == frozenset(range(15, 21)) and LossyConfig().vit_dropped == frozenset()
+    assert c.digest() != LossyConfig.parse("tokens=pool2").digest()
+    assert LossyConfig.parse("tokens=pool2,vitdrop=none").digest() == LossyConfig.parse("tokens=pool2").digest()
+    for bad in ("vitdrop=2:5", "vitdrop=15:27", "vitdrop=10:10", "vitdrop=3:16", "vitdrop=15-21",
+                "vitdrop=15:21,patches=letterbox", "tokens=pool2,merge=vit:6,vitdrop=15:21"):
+        with pytest.raises(ValueError):
+            LossyConfig.parse(bad)
+
+
+def test_energy_distance_skips_matched_noise_pairs():
+    """train_distill.energy_distance with pair=: model samples equal to the teacher samples they share noise with are
+    a zero-loss point with no net outward push; including the matched pairs (the loss before 2026-12-16) made the
+    loss negative there and its gradient spread the samples (one-pass adapters came out 7-11% too wide)."""
+    import torch
+
+    from pi05_train.train_distill import energy_distance
+
+    g = torch.Generator().manual_seed(0)
+    y = torch.randn(4000, 8, 3, generator=g, dtype=torch.float64)
+    pick = torch.randperm(8, generator=g)[:4]
+    out = {}
+    for name, pair in (("fixed", pick), ("old", None)):
+        x = y[:, pick].clone().requires_grad_(True)
+        loss = energy_distance(x, y, pair=pair)
+        loss.sum().backward()
+        # against the distribution's centre (0): a spread parameter s of x = s * f(eps) moves x along x itself;
+        # < 0: gradient descent spreads the samples (in expectation 0 for the fixed loss, -1/16 E|X - X'| / 2 for old)
+        radial = (x.grad * x).sum(-1).mean()
+        out[name] = (float(loss.mean()), float(radial))
+    scale = float(energy_distance(y[:, :4], y[:, 4:]).abs().mean()) + 1e-3
+    assert out["old"][0] < -0.1 and out["old"][1] < -0.05, out
+    assert abs(out["fixed"][0]) < 0.02 and abs(out["fixed"][1]) < 0.2 * abs(out["old"][1]), (out, scale)
+
+
+def test_vitpar_lever_validates_and_groups_layers():
+    """vitpar=A:K runs SigLIP layers from A on side by side in groups of K (2026-12-16)."""
+    from pi05_vllm.lossy import LossyConfig, vit_layer_groups
+
+    c = LossyConfig.parse("tokens=pool2,vitpar=3:2")
+    assert c.vit_par == (3, 2) and LossyConfig().vit_par is None
+    assert c.digest() != LossyConfig.parse("tokens=pool2").digest()
+    assert LossyConfig.parse("tokens=pool2,vitpar=none").digest() == LossyConfig.parse("tokens=pool2").digest()
+    for par, steps in ((None, 27), ((3, 2), 15), ((3, 3), 11), ((4, 2), 16)):
+        groups = vit_layer_groups(27, par)
+        assert len(groups) == steps and [i for g in groups for i in g] == list(range(27))
+    for bad in ("vitpar=2:2", "vitpar=3:1", "vitpar=3:4", "vitpar=26:2", "vitpar=3", "vitpar=3:2,patches=letterbox",
+                "vitpar=3:2,vitdrop=15:21", "tokens=pool2,merge=vit:6,vitpar=3:2"):
+        with pytest.raises(ValueError):
+            LossyConfig.parse(bad)
+
+
+def _tiny_siglip(layers: int = 7, dtype=None):
+    """A Pi05Torch holding random SigLIP weights only (vision() reads nothing else)."""
+    import torch
+
+    from pi05_train.model import Pi05Torch
+
+    g = torch.Generator().manual_seed(0)
+    d, ff, p = 1152, 64, "vision_tower.vision_model."
+    w = {p + "embeddings.patch_embedding.weight": torch.randn(d, 3, 14, 14, generator=g) * 0.02,
+         p + "embeddings.patch_embedding.bias": torch.zeros(d),
+         p + "embeddings.position_embedding.weight": torch.randn(256, d, generator=g) * 0.1,
+         "multi_modal_projector.weight": torch.randn(8, d, generator=g) * d**-0.5, "multi_modal_projector.bias": torch.zeros(8)}
+    norms = [p + "post_layernorm"]
+    for i in range(layers):
+        q = f"{p}encoder.layers.{i}."
+        norms += [q + "layer_norm1", q + "layer_norm2"]
+        for name, (n, k) in {"self_attn.q_proj": (d, d), "self_attn.k_proj": (d, d), "self_attn.v_proj": (d, d),
+                             "self_attn.out_proj": (d, d), "mlp.fc1": (ff, d), "mlp.fc2": (d, ff)}.items():
+            w[f"{q}{name}.weight"] = torch.randn(n, k, generator=g) * k**-0.5
+            w[f"{q}{name}.bias"] = torch.randn(n, generator=g) * 0.01
+    for n in norms:
+        w[n + ".weight"], w[n + ".bias"] = torch.ones(d), torch.zeros(d)
+    cfg = {"text_config": {"num_hidden_layers": 1}, "vision_config": {"num_hidden_layers": layers}, "action_horizon": 15,
+           "action_dim": 32, "action_expert_config": {"hidden_size": 1024}}
+    return Pi05Torch(device="cpu", dtype=dtype or torch.float32, weights=w, cfg=cfg)
+
+
+def test_vision_side_by_side_layers():
+    """model.vision(par=, prev=): a group is x + sum_j (layer_j(x_j) - x_j); with the same frame's layer inputs as prev it
+    is the sequential model (what the prepared mode computes when nothing moved); gradients flow with checkpointing."""
+    import torch
+
+    m = _tiny_siglip()
+    g = torch.Generator().manual_seed(1)
+    a = torch.randint(0, 256, (2, 224, 224, 3), dtype=torch.uint8, generator=g)
+    rec: list = []
+    seq = m.vision(a, record=rec)
+    assert len(rec) == 7 and torch.equal(seq, m.vision(a))
+    par = m.vision(a, par=(3, 2))
+    assert not torch.allclose(par, seq, rtol=1e-3)
+    x = rec[3]  # by hand: layers 0-2 in order, then (3, 4), (5, 6)
+    for i, j in ((3, 4), (5, 6)):
+        x = x + (m._vision_layer(i, x) - x) + (m._vision_layer(j, x) - x)
+    p = "vision_tower.vision_model.post_layernorm."
+    want = m.lin(torch.nn.functional.layer_norm(x, (1152,), m.w[p + "weight"], m.w[p + "bias"], 1e-6),
+                 "multi_modal_projector", True)
+    torch.testing.assert_close(par, want, rtol=1e-4, atol=1e-5)
+    for k in (2, 3):
+        torch.testing.assert_close(m.vision(a, par=(3, k), prev=rec), seq, rtol=1e-4, atol=1e-5)
+    b = (a.int() + torch.randint(-3, 4, a.shape, generator=g)).clamp(0, 255).to(torch.uint8)  # a frame that changed a little
+    sb = m.vision(b)
+    assert (m.vision(b, par=(3, 3), prev=rec) - sb).norm() < 0.5 * (m.vision(b, par=(3, 3)) - sb).norm()
+    name = "vision_tower.vision_model.encoder.layers.5.mlp.fc1.weight"
+    m.w[name] = m.w[name].clone().requires_grad_(True)
+    m.vision(a, par=(3, 2), checkpoint=True).sum().backward()
+    assert m.w[name].grad.abs().sum() > 0
+    for bad in (dict(par=(3, 2), drop={4}), dict(par=(3, 2), pool_at=3), dict(prev=rec), dict(par=(3, 2), record=[])):
+        with pytest.raises(ValueError):
+            m.vision(a, **bad)
+
+
+def test_weight_average_follows_the_formula_and_restores_raw_weights():
+    """train_distill.WeightAverage (--ema): warm-up decay, applied() swaps the averages in and the raw values back (also
+    after an error), and the state round-trips for --resume."""
+    import torch
+
+    from pi05_train.train_distill import WeightAverage
+
+    g = torch.Generator().manual_seed(0)
+    p = [torch.randn(3, 4, generator=g).requires_grad_(True), torch.randn(5, generator=g).requires_grad_(True)]
+    ema = WeightAverage(p, 0.9)
+    want = [x.detach().clone() for x in p]
+    for t in range(200):
+        with torch.no_grad():
+            for x in p:
+                x.add_(torch.randn(x.shape, generator=g) * 0.1)
+        d = min(0.9, (1 + t) / (10 + t))
+        want = [d * a + (1 - d) * x.detach() for a, x in zip(want, p)]
+        ema.update()
+    raw = [x.detach().clone() for x in p]
+    with pytest.raises(RuntimeError):
+        with ema.applied():
+            for x, w in zip(p, want):
+                torch.testing.assert_close(x.detach(), w)
+            raise RuntimeError
+    assert all(torch.equal(x.detach(), r) for x, r in zip(p, raw)) and all(x.requires_grad for x in p)
+    again = WeightAverage(p, 0.9)
+    again.load_state_dict(ema.state_dict())
+    assert again.t == 200 and all(torch.equal(a, b) for a, b in zip(again.avg, ema.avg))
+    for bad in (0.0, 1.0):
+        with pytest.raises(ValueError):
+            WeightAverage(p, bad)
+
+
+def test_lin4_weight_format():
+    """ops/w4a8.py: packing is lossless, the codes are the documented E4M3 numbers (never an infinity or NaN code), the
+    base search is no worse than no clipping, and the error is near NVFP4's."""
+    import torch
+
+    from pi05_vllm.ops.w4a8 import BASE_MAX, lin4_codes, lin4_dequantize, lin4_pack, lin4_quantize
+
+    w = torch.randn(40, 256, generator=torch.Generator().manual_seed(0)) * 0.02
+    w[3] = 0.0  # an all-zero row stays finite and tiny
+    nib, base, ws = lin4_quantize(w, rows=16)
+    words = lin4_pack(nib)
+    assert words.shape == (40, 32) and words.dtype == torch.int32
+    u = words.long() & 0xFFFFFFFF
+    back = torch.stack([(u >> (8 * b + 4 * h)) & 15 for h in range(2) for b in range(4)], -1).reshape(40, 256)
+    assert torch.equal(back.to(torch.uint8), nib)
+    codes = lin4_codes(nib, base)
+    raw = codes.view(torch.uint8).int()
+    assert int(base.max()) <= BASE_MAX and bool(((raw & 0x7F) <= 0x7E).all())
+    assert torch.equal(raw & 0x7F, base.repeat_interleave(16, 1).int() + 4 * (nib.int() & 7))
+    q = lin4_dequantize(nib, base, ws)
+    assert torch.equal(q, codes.float() * ws[:, None]) and bool(torch.isfinite(q).all()) and float(q[3].abs().max()) < 1e-9
+    err = lambda x: float((x - w).norm() / w.norm())  # noqa: E731
+    plain = lin4_dequantize(*lin4_quantize(w, tries=1))
+    assert err(q) <= err(plain) and err(q) < 0.1, (err(q), err(plain))
+
+
+def test_depth_kv_lever():
+    """depth=kv:A.B.C: validation, the layer set, and the trainer's prefix: skip:N is kv:<the last N before the end>, and a
+    K/V-only layer changes neither the layers before it nor its own K/V."""
+    import torch
+
+    from pi05_train.distill import lora_targets
+    from pi05_vllm.lossy import LossyConfig
+
+    assert LossyConfig.parse("depth=kv:2.3.9").kv_only_layers(18) == {2, 3, 9, 17}
+    assert LossyConfig.parse("depth=skip:2").kv_only_layers(18) == {15, 16, 17} and LossyConfig().kv_only_layers(18) == {17}
+    for bad in ("kv:0.2", "kv:3.2", "kv:2.2", "kv:", "kv:2,", "kv:2.3,freeze=img:12"):
+        with pytest.raises(ValueError):
+            LossyConfig.parse("depth=" + bad)
+    with pytest.raises(ValueError):
+        LossyConfig.parse("depth=kv:17").kv_only_layers(18)
+
+    m = _tiny_prefix(6)
+    h, pos = torch.randn(2, 5, 2048), torch.arange(5).float().expand(2, 5)
+    valid = torch.ones(2, 5, dtype=torch.bool)
+    full = m.prefix(h, pos, valid)
+    for a, b in zip(m.prefix(h, pos, valid, skip=2), m.prefix(h, pos, valid, kv_only=frozenset({3, 4}))):
+        assert torch.equal(a[0], b[0]) and torch.equal(a[1], b[1])
+    got = m.prefix(h, pos, valid, kv_only=frozenset({2}))
+    assert all(torch.equal(got[i][j], full[i][j]) for i in (0, 1, 2) for j in (0, 1))
+    assert not torch.allclose(got[3][0], full[3][0])
+    names = lora_targets(m, ["prefix"], kv_only=frozenset({2}))
+    assert [n for n in names if ".2." in n] == ["prefix_lm.layers.2.self_attn.k_proj", "prefix_lm.layers.2.self_attn.v_proj"]
+    assert lora_targets(m, ["prefix"], 2) == lora_targets(m, ["prefix"], kv_only=frozenset({3, 4}))
+
+
+def _tiny_prefix(n_layers: int):
+    """Pi05Torch's prefix pass on random narrow-MLP weights (no checkpoint)."""
+    import torch
+
+    from pi05_train.model import Pi05Torch
+
+    g = torch.Generator().manual_seed(0)
+    m = Pi05Torch.__new__(Pi05Torch)
+    m.L, m.VL, m.lora, m.dtype, m.w = n_layers, 0, {}, torch.float32, {}
+    for i in range(n_layers):
+        p = f"prefix_lm.layers.{i}."
+        for n, (o, k) in {"self_attn.q_proj": (2048, 2048), "self_attn.k_proj": (256, 2048),
+                          "self_attn.v_proj": (256, 2048), "self_attn.o_proj": (2048, 2048), "mlp.gate_proj": (64, 2048),
+                          "mlp.up_proj": (64, 2048), "mlp.down_proj": (2048, 64)}.items():
+            m.w[p + n + ".weight"] = torch.randn(o, k, generator=g) / k**0.5
+        for n in ("input_layernorm", "post_attention_layernorm"):
+            m.w[p + n + ".weight"] = torch.ones(2048)
+    return m
+
+
+def test_modal_rerun_resumes_in_place_of_init_adapter(tmp_path):
+    """scripts/modal_app._resume: a preempted training step continues from its own save, dropping an --init-adapter
+    start (train_distill refuses both); without a save the command is unchanged."""
+    import ast
+
+    src = (ROOT / "scripts/modal_app.py").read_text()
+    fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "_resume")
+    ns = {"pathlib": pathlib, "WORK": str(tmp_path)}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "modal_app._resume", "exec"), ns)
+    cmd = ["python", "-m", "pi05_train.train_distill", "--mode", "lora", "--init-adapter", "results/train/a/adapter.pt",
+           "--out", "results/train/b", "--rank", "32"]
+    assert ns["_resume"](list(cmd)) == (cmd, "")
+    (tmp_path / "results/train/b").mkdir(parents=True)
+    (tmp_path / "results/train/b/adapter.pt").write_bytes(b"")
+    out, ck = ns["_resume"](list(cmd))
+    assert ck == str(tmp_path / "results/train/b/adapter.pt")
+    assert "--init-adapter" not in out and "results/train/a/adapter.pt" not in out
+    assert out[-2:] == ["--resume", ck] and out[:5] == cmd[:5] and out[5:-2] == cmd[7:]
+
+
+def test_bias_correct_folds_the_dev_offset_into_the_output_bias(tmp_path):
+    """scripts/bias_correct.py: the dev offset (candidate - null, clean and perturbed weighted equally) is added to
+    expert.action_out_proj.bias in normalised units for the chosen dims; every other tensor and file is unchanged.
+    The sign rests on one pass being x = noise - v (euler1's single step is -1)."""
+    import subprocess
+    import sys
+
+    import torch
+    from safetensors.torch import load_file, save_file
+
+    from pi05_vllm.sampler import get_schedule
+
+    assert list(get_schedule("euler1").steps) == [-1.0]
+    src = tmp_path / "ck"
+    src.mkdir()
+    (src / "config.json").write_text(json.dumps({"norm_stats_file": "norm_stats.json"}))
+    q01 = np.linspace(-1.0, -0.3, 8).tolist() + [0.0] * 24
+    q99 = np.linspace(0.5, 1.9, 8).tolist() + [1.0] * 24
+    (src / "norm_stats.json").write_text(json.dumps({"norm_stats": {"actions": {"q01": q01, "q99": q99},
+                                                                    "state": {"q01": q01, "q99": q99}}}))
+    shard = "model-00001-of-00001.safetensors"
+    bias = torch.linspace(-0.02, 0.02, 32).to(torch.bfloat16)
+    other = torch.randn(4, 3).to(torch.bfloat16)
+    save_file({"expert.action_out_proj.bias": bias, "x.weight": other}, str(src / shard), metadata={"format": "pt"})
+    (src / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {
+        "expert.action_out_proj.bias": shard, "x.weight": shard}}))
+    rng = np.random.default_rng(0)
+    null = rng.normal(size=(6, 5, 15, 8)).astype(np.float32)
+    off_clean, off_pert = np.linspace(0.01, 0.08, 8), np.linspace(-0.02, 0.05, 8)
+    cand = null.copy()
+    kind = np.asarray(["clean"] * 3 + ["blur"] * 3)
+    cand[:3, :, :8] += off_clean
+    cand[3:, :, :8] += off_pert
+    cand[:, :, 8:] += 5.0  # beyond the executed horizon: ignored
+    meta = {"episode": np.arange(6), "kind": kind, "frame": np.arange(6)}
+    np.savez(tmp_path / "cand.npz", robot=cand, **meta)
+    np.savez(tmp_path / "null.npz", robot=null, **meta)
+    out = tmp_path / "out"
+    subprocess.run([sys.executable, str(ROOT / "scripts/bias_correct.py"), "--model", str(src), "--out", str(out),
+                    "--cand", str(tmp_path / "cand.npz"), "--null", str(tmp_path / "null.npz")],
+                   check=True, capture_output=True, cwd=ROOT)
+    t = load_file(str(out / shard))
+    assert torch.equal(t["x.weight"], other)
+    half = (np.asarray(q99[:8]) - np.asarray(q01[:8]) + 1e-6) / 2
+    want = bias.float().clone()
+    want[:7] += torch.tensor(((off_clean + off_pert) / 2 / half)[:7], dtype=torch.float32)
+    assert torch.allclose(t["expert.action_out_proj.bias"].float(), want.to(torch.bfloat16).float())
+    assert torch.equal(t["expert.action_out_proj.bias"][7:], bias[7:])
+    for f in ("config.json", "norm_stats.json", "model.safetensors.index.json"):
+        assert (out / f).read_bytes() == (src / f).read_bytes()
+    rep = json.loads((out / "bias_correction.json").read_text())
+    assert rep["dims"] == [0, 1, 2, 3, 4, 5, 6]
+    assert abs(rep["offset_robot"]["j7"] - (off_clean[6] + off_pert[6]) / 2) < 1e-6
+
+
+def test_bridge_cells_and_zero_start():
+    """The prepared track's network: cells() and its inverse, the engine's row permutation, and no effect at the start."""
+    import dataclasses
+
+    import torch
+
+    from pi05_train.bridge import BridgeConfig, BridgeNet, cells, uncells
+
+    x = torch.randn(2, 512, 3)
+    assert torch.equal(uncells(cells(x, 2), 2), x)
+    rows = torch.arange(512).view(2, 8, 2, 8, 2).permute(0, 1, 3, 2, 4).reshape(-1)  # pi05_vllm/prepared.py
+    assert torch.equal(x[:, rows].reshape(2, 128, 12), cells(x, 2))
+    cfg = BridgeConfig(width=64, depth=1, heads=4, layers=2, vit_dim=8, text_dim=16, expert_dim=32)
+    net = BridgeNet(cfg)
+    f = torch.randn(2, 2, 512, 8)
+    dk, dv, cond = net(f[0], f[1], net.stale_tokens(torch.randn(2, 128, 48)), torch.randn(2, 8), torch.randn(2, 8))
+    assert dk.shape == dv.shape == (2, 2, 512, 256) and cond.shape == (2, 32)
+    assert not dk.any() and not dv.any() and not cond.any()
+    # the second design: only the last layer corrected, the predicted state as a third input, no state token
+    net = BridgeNet(dataclasses.replace(cfg, kv_from=1, predict=True, state_token=False))
+    s = [torch.randn(2, 8) for _ in range(3)]
+    dk, dv, cond = net(f[0], f[1], net.stale_tokens(torch.randn(2, 128, 48)), *s)
+    assert dk.shape == dv.shape == (1, 2, 512, 256) and cond.shape == (2, 32) and not dk.any()
+
+
+def test_predicted_state():
+    import numpy as np
+
+    from pi05_vllm.openpi_compat import predict_state
+
+    s2, s1 = np.array([0.0] * 7 + [0.7]), np.array([0.1] * 7 + [0.9])
+    assert np.allclose(predict_state(s1, s2), [0.2] * 7 + [1.0])  # the gripper stays within [0, 1]
+    assert np.array_equal(predict_state(s1, s1), s1)  # an episode's first frames have no motion yet
+
+
+def test_prompt_alignment_for_stale_prefixes():
+    from bench.stale_probe import align
+
+    assert align([1, 2, 3], [1, 2, 3]) == [0, 1, 2]
+    assert align([1, 2, 9, 9, 5, 6], [1, 2, 8, 5, 6]) == [0, 1, 2, 2, 3, 4]
+    assert align([1, 2, 8, 5, 6], [1, 2, 9, 9, 5, 6]) == [0, 1, 2, 4, 5]
+
+
+def test_bridge_training_pairs_and_augment(tmp_path):
+    """b3's training data: earlier frames from 4 steps back with the prompt unchanged, and changed newest images."""
+    import io
+
+    import numpy as np
+    import pytest
+    import torch
+    from PIL import Image
+
+    from pi05_train.train_bridge import Pairs, augment
+    from scripts.fetch_droid_train import pack
+
+    ck = ROOT / "checkpoints/pi05_droid_vllm"
+    if not (ck / "paligemma_tokenizer.model").exists():
+        pytest.skip("needs the converted checkpoint's tokenizer")
+
+    def jpeg(level):
+        buf = io.BytesIO()
+        Image.fromarray(np.full((180, 320, 3), level, np.uint8)).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    src = np.asarray([f"droid_101-train.tfrecord-00007-of-02048#0@{t}/50" for t in (10, 20)])
+
+    def shard(name, level, joint, **extra):
+        d = tmp_path / name
+        d.mkdir()
+        blob, off = pack([jpeg(level), jpeg(level + 10)])
+        np.savez(d / "00007.npz", ext_jpeg=blob, ext_off=off, wrist_jpeg=blob, wrist_off=off, joint=np.full((2, 7), joint),
+                 gripper=np.zeros((2, 1)), source=src, **extra)
+
+    shard("set", 200, 0.4, prompt=np.asarray(["pick up the cup", "open the drawer"]))
+    shard("set_prev", 100, 0.3)
+    shard("set_prev4", 30, 0.0)
+    (tmp_path / "set_hist").mkdir()
+    np.savez(tmp_path / "set_hist/00007.npz", source=src,
+             state=np.stack([np.stack([np.r_[np.full(7, x), 0.0] for x in (0.4, 0.3, 0.2, 0.1)])] * 2))
+    near = Pairs([str(tmp_path / "set")], ck, predict=True)
+    far = Pairs([str(tmp_path / "set")], ck, predict=True, far=1.0, far_lag=4)
+    assert near.usable(range(2)) == far.usable(range(2)) == [0, 1]
+    a, b = near[0], far[0]
+    assert abs(int(a["old"][0, 112, 112, 0]) - 100) <= 2 and abs(int(b["old"][0, 112, 112, 0]) - 30) <= 2
+    assert np.array_equal(a["new"], b["new"]) and a["ids"] == b["ids"] and a["ids_new"] == b["ids_new"]  # the prompts match
+    assert np.array_equal(a["s_pred"], b["s_pred"]) and np.array_equal(a["s_pred"], a["s_new"])  # 2 * 0.3 - 0.2 = 0.4
+    assert (b["s_old"][:7] != a["s_old"][:7]).any()
+    with pytest.raises(ValueError):
+        Pairs([str(tmp_path / "set")], ck, far=0.5)  # the prompt would hold the far frame's state
+    with pytest.raises(ValueError):
+        Pairs([str(tmp_path / "set")], ck, predict=True, far=0.5, far_lag=3)  # no such files
+
+    gen = torch.Generator().manual_seed(0)
+    x = torch.from_numpy(np.stack([a["new"]] * 40))
+    y, used = augment(x, 0.0, gen)
+    assert torch.equal(x, y) and not used.any()
+    y, used = augment(x, 0.5, gen)
+    changed = (y != x).flatten(1).any(1)
+    assert torch.equal(changed, used) and 8 <= int(used.sum()) <= 32
+    black = x[0, 0].amax(-1) == 0
+    assert black.any() and not y[:, :, black].any()  # the letterbox stays black
+
+
+def test_prepared_change_check_and_fallback():
+    """The check that sends sudden changes to the full model, and when call_or_full() uses it."""
+    import time
+
+    import numpy as np
+
+    from pi05_vllm.change import change, content_rows, sharpness
+    from pi05_vllm.perturb import perturb_image
+    from pi05_vllm.prepared import PreparedLane
+
+    rng = np.random.default_rng(0)
+    x = np.zeros((2, 224, 224, 3), np.uint8)
+    x[:, 49:175] = np.kron(rng.integers(40, 200, (2, 18, 32, 3)), np.ones((1, 7, 7, 1)))
+    x[:, 49:175] = x[:, 49:175] + rng.integers(0, 12, (2, 126, 224, 3))
+    rows = [content_rows(i) for i in x]
+    assert rows == [(49, 175)] * 2 and content_rows(np.zeros((224, 224, 3), np.uint8)) == (0, 224)
+    s = sharpness(x, rows)
+    assert np.allclose(s, sharpness(x)) and change(s, s) == 0.0
+    g = (x[0, 49:175].astype(float) * [1, 2, 1]).sum(-1)
+    lap = 4 * g[1:-1, 1:-1] - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
+    assert np.isclose(s[0], np.abs(lap).mean())
+    for kind in ("brightness", "contrast", "blur"):
+        y = x.copy()
+        y[1, 49:175] = perturb_image(x[1, 49:175], kind, np.random.default_rng(1))  # one camera is enough
+        assert change(sharpness(y, rows), s) > 0.08, kind
+    assert change(sharpness(np.zeros_like(x), rows), s) > 1.0  # a camera that goes black
+
+    lane = object.__new__(PreparedLane)
+    lane.rows, lane.sharp_old, lane.prepared_at = rows, s, time.perf_counter()
+    lane._launch, lane._finish = lambda *a: None, lambda: "fast"
+    assert lane.call_or_full(x, None, None, lambda: "full", max_age=60) == ("fast", "")
+    assert lane.call_or_full(y, None, None, lambda: "full", max_age=60) == ("full", "change")
+    assert lane.call_or_full(x, None, None, lambda: "full", max_age=60) == ("full", "age")  # full() used the K/V stash
+    lane.prepared_at = time.perf_counter() - 1.0
+    assert lane.call_or_full(x, None, None, lambda: "full") == ("full", "age")
+
+
+def test_prepared_own_expert_shares_everything_else():
+    """The prepared policy's expert: its own linears, the engine's other tensors, and the engine's expert untouched."""
+    import torch
+    from torch import nn
+
+    from pi05_vllm.prepared import own_expert
+
+    class Block(nn.Module):
+        def __init__(self, **sizes):
+            super().__init__()
+            for k, (i, o) in sizes.items():
+                setattr(self, k, nn.Linear(i, o, bias=False, dtype=torch.bfloat16))
+
+    class Expert(nn.Module):
+        use_fused_epilogues = splitk_rope = False
+
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.ModuleList(nn.ModuleDict({}) for _ in range(2))
+            for layer in self.layers:
+                layer.self_attn, layer.mlp = Block(qkv_proj=(8, 12), o_proj=(4, 8)), Block(gate_up_proj=(8, 32), down_proj=(16, 8))
+            self.action_in_proj = nn.Linear(3, 8)
+            self.register_buffer("ada_table", torch.zeros(2))
+
+    a = Expert()
+    before = {k: v.clone() for k, v in a.state_dict().items()}
+    new = {}
+    for i in range(2):
+        p = f"expert.layers.{i}."
+        for n, shape in (("self_attn.q_proj", (4, 8)), ("self_attn.k_proj", (4, 8)), ("self_attn.v_proj", (4, 8)),
+                         ("self_attn.o_proj", (8, 4)), ("mlp.gate_proj", (16, 8)), ("mlp.up_proj", (16, 8)), ("mlp.down_proj", (8, 16))):
+            new[f"{p}{n}.weight"] = torch.randn(shape, dtype=torch.bfloat16)
+    b = own_expert(a, new, fp8_mlp=False)
+    b.ada_table, b.cond = torch.ones(2), torch.ones(1)
+    assert all(torch.equal(v, before[k]) for k, v in a.state_dict().items()) and not hasattr(a, "cond")
+    assert b.action_in_proj is a.action_in_proj
+    p = "expert.layers.1."
+    assert torch.equal(b.layers[1].self_attn.qkv_proj.weight, torch.cat([new[f"{p}self_attn.{x}_proj.weight"] for x in "qkv"]))
+    assert torch.equal(b.layers[1].mlp.gate_up_proj.weight, torch.cat([new[f"{p}mlp.{x}_proj.weight"] for x in ("gate", "up")]))
+    q = own_expert(a, new, fp8_mlp=True)
+    assert q.layers[0].mlp.down_proj._pi05_kernel.fmt == "fp8_channel" and q.layers[0].self_attn.o_proj._pi05_kernel is None
+    assert getattr(a.layers[0].mlp.down_proj, "_pi05_kernel", None) is None
+    try:
+        own_expert(a, {**new, "expert.norm.weight": torch.zeros(1)}, False)
+        raise AssertionError("an unknown tensor was accepted")
+    except ValueError:
+        pass
+
+
+def test_difference_student_alignment():
+    """The difference policy: rows line up one step apart, gradients reach the masters through both frames, and an unchanged
+    frame returns the finished actions if the model ignores a row's position (the real one does not)."""
+    import types
+
+    import torch
+
+    from pi05_train.train_diff import DiffStudent
+
+    st = object.__new__(DiffStudent)
+    st.time, seen = 0.7, {}
+    w = torch.tensor(2.0, requires_grad=True)
+
+    def prefix(imgs, ids, checkpoint=False):
+        return imgs, torch.ones(len(ids), 1, dtype=torch.bool), torch.zeros(len(ids))
+
+    def velocity(kv, valid, pos0, x, t):
+        seen["x"], seen["t"] = x, t
+        return w * kv[:, None, None, None] + 0.5 * x  # each frame adds its own constant; otherwise a function of the row's input
+
+    st.prefix, st.m = prefix, types.SimpleNamespace(velocity=velocity)
+    x_old, noise, ids = torch.randn(2, 3, 6, 4), torch.randn(2, 3, 6, 4), [[1], [2]]
+    a, b = torch.tensor([1.0, 2.0]), torch.tensor([1.5, -1.0])
+    assert torch.allclose(st.correct(x_old, noise, a, ids, a, ids), x_old[:, :, 1:], atol=1e-6)
+    y = st.correct(x_old, noise, b, ids, a, ids)
+    assert torch.allclose(y, x_old[:, :, 1:] - 0.7 * 2.0 * (b - a)[:, None, None, None], atol=1e-5)
+    x_t = 0.3 * x_old + 0.7 * noise
+    assert torch.allclose(seen["x"][:2, :, :5], x_t[:, :, 1:]) and torch.equal(seen["x"][2:], x_t)  # newest frame first
+    assert torch.allclose(seen["t"], torch.full((4, 3), 0.7))
+    y.sum().backward()
+    assert torch.isclose(w.grad, -0.7 * (b - a).sum() * 3 * 5 * 4, atol=1e-3)
+
+
+def test_difference_student_mean_change():
+    """--mean: all samples of a group move together, by the mean of their own corrections (avg) or by one pass on their mean (input);
+    the loss sees only the frame's mean, and --calm raises the weight of frames whose samples agree."""
+    import types
+
+    import numpy as np
+    import torch
+
+    from pi05_train.train_diff import DiffStudent, mean_loss, out_of_cloud
+    from scripts import dist_gate
+
+    st = object.__new__(DiffStudent)
+    st.time, st.group, seen = 0.7, 4, {}
+    st.prefix = lambda imgs, ids, checkpoint=False: (imgs, torch.ones(len(ids), 1, dtype=torch.bool), torch.zeros(len(ids)))
+
+    def velocity(kv, valid, pos0, x, t):
+        seen["x"] = x
+        return kv[:, None, None, None] * torch.tanh(x)  # nonlinear in the row's input
+
+    st.m = types.SimpleNamespace(velocity=velocity)
+    x_old, noise, ids = torch.randn(2, 8, 6, 4), torch.randn(2, 8, 6, 4), [[1], [2]]
+    args = (x_old, noise, torch.tensor([1.5, -1.0]), ids, torch.tensor([1.0, 2.0]), ids)
+    own = st.correct(*args) - x_old[:, :, 1:]
+    st.mean = "avg"
+    got = st.correct(*args) - x_old[:, :, 1:]
+    assert torch.allclose(got[:, :4], own[:, :4].mean(1, keepdim=True).expand(-1, 4, -1, -1), atol=1e-6)
+    assert torch.allclose(got[:, 4:], own[:, 4:].mean(1, keepdim=True).expand(-1, 4, -1, -1), atol=1e-6)
+    st.mean = "input"
+    got = st.correct(*args) - x_old[:, :, 1:]
+    assert seen["x"].shape == (4, 2, 6, 4) and torch.allclose(seen["x"][2:, 0], 0.3 * x_old[:, :4].mean(1), atol=1e-6)
+    assert torch.allclose(got[:, 0], got[:, 3], atol=1e-6) and not torch.allclose(got[:, 0], got[:, 4], atol=1e-3)
+
+    y = torch.randn(2, 8, 14, 32) * torch.tensor([0.1, 2.0])[:, None, None, None]
+    assert mean_loss(y + y.flip(1) - y, y, 8) < 1e-12  # the same samples in another order: no loss
+    off, typical = torch.full_like(y, 0.3), torch.ones(8)
+    one = lambda f, calm: mean_loss((y + off)[f: f + 1], y[f: f + 1], 8, typical, calm)  # noqa: E731
+    assert torch.isclose(mean_loss(y + off, y, 8), torch.tensor(0.09), atol=1e-5) and one(0, 0.1) > 10 * one(1, 0.1)
+
+    ref, null, cand = (torch.randn(5, 64, 8, 8) for _ in range(3))
+    cand = cand * 1.5
+    pf = dist_gate.per_frame(*(v.numpy().astype(float) for v in (ref, cand)), dist_gate.seed_std(ref.numpy().astype(float)), False,
+                             null.numpy().astype(float))
+    assert np.allclose(out_of_cloud(cand, ref, null).numpy(), pf["ooc_c"] - pf["ooc_n"], atol=1e-6)
+
+
+def test_difference_lane_matches_the_training_side():
+    """pi05_vllm/difference.py's two infer() calls and stored array give DiffStudent.correct()'s actions."""
+    import types
+
+    import numpy as np
+    import pytest
+    import torch
+
+    from pi05_train.train_diff import DiffStudent
+    from pi05_vllm.difference import DifferenceLane
+    from pi05_vllm.sampler import get_schedule
+
+    s = get_schedule("once070")
+    assert (s.times, s.steps, s.betas) == ((0.7,), (-1.0,), (0.0,))
+    rng = np.random.default_rng(0)
+    img = [np.full((2, 224, 224, 3), v, np.uint8) for v in (100, 130)]
+
+    def v_small(x, level):  # any function of the frame, the row's input and its position, as the expert's
+        return np.tanh(x) * 0.5 + level / 100.0 + 0.1 * np.arange(len(x), dtype=np.float32)[:, None]
+
+    def small_infer(im, ids, noise, during=None):
+        during and during()
+        return noise - v_small(noise, float(im[0][0, 0, 0]))
+
+    full = types.SimpleNamespace(infer=lambda im, ids, noise: 0.3 * noise + im[0][0, 0, 0] / 200.0)
+    small = types.SimpleNamespace(infer=small_infer, schedule="once070", head=None, lossy=types.SimpleNamespace(noise_scale=1.0))
+    lane, noise = DifferenceLane(full, small, 0.7), rng.standard_normal((6, 4)).astype(np.float32)
+    with pytest.raises(RuntimeError):
+        lane.call(img[1], [1])  # nothing prepared
+    strict = types.SimpleNamespace(infer=lambda im, ids, noise: noise + 7.0)
+    assert lane.call_or_full(img[1], [1], noise, strict)[1] == "age"
+    lane.prepare(img[0], [1], noise)
+    got = lane.call(img[1], [1])
+    x, why = lane.call_or_full(img[1], [1], noise, strict, max_age=60.0)  # two flat images: no change in sharpness
+    assert why == "" and lane.moved == 0.0 and np.array_equal(x, got)
+    noisy = rng.integers(0, 255, (2, 224, 224, 3), np.uint8)
+    x, why = lane.call_or_full(noisy, [1], noise, strict, max_age=60.0)
+    assert why == "change" and np.array_equal(x, noise + 7.0)
+    assert lane.call_or_full(img[1], [1], noise, strict, max_age=0.0)[1] == "age"
+    for x in (full, small):  # 2 noises for one pair of frames, as the R1 sampler draws them
+        x.infer_many = lambda im, ids, noises, one=x.infer: np.stack([one(im, ids, noise=z) for z in noises])
+    many = lane.sample_many(img[0], [1], img[1], [1], np.stack([noise, noise[::-1]]))
+    assert np.allclose(many[0], got, atol=1e-6) and not np.allclose(many[1], got, atol=1e-2)
+    lane_m, group = DifferenceLane(full, small, 0.7, mean="input"), rng.standard_normal((2, 6, 4)).astype(np.float32)
+    lane_m.prepare(img[0], [1], group)  # the change of two noises' mean, added to the first one's actions
+    got_m = lane_m.call(img[1], [1])
+    assert np.allclose(lane_m.sample_many(img[0], [1], img[1], [1], group, group=2)[0], got_m, atol=1e-6)
+    e = np.roll(noise, 1, axis=0)
+    x_old = full.infer(img[0], [1], e)
+    st = object.__new__(DiffStudent)
+    st.time = 0.7
+    st.prefix = lambda imgs, ids, checkpoint=False: (imgs.float()[:, 0, 0, 0, 0], torch.ones(2, 1, dtype=torch.bool), torch.zeros(2))
+    st.m = types.SimpleNamespace(velocity=lambda kv, valid, pos0, x, t: torch.tanh(x) * 0.5 + kv[:, None, None, None] / 100.0
+                                 + 0.1 * torch.arange(x.shape[2])[:, None])
+    frames = (torch.from_numpy(img[1])[None], [[1]], torch.from_numpy(img[0])[None], [[1]])
+    want = st.correct(*(torch.from_numpy(a)[None, None] for a in (x_old, e)), *frames)[0, 0].numpy()
+    assert np.allclose(got, want, atol=1e-5)
+    st.mean, st.group, eg = "input", 2, np.roll(group, 1, axis=1)
+    want = st.correct(torch.from_numpy(np.stack([full.infer(img[0], [1], z) for z in eg]))[None], torch.from_numpy(eg)[None], *frames)
+    assert np.allclose(got_m, want[0, 0].numpy(), atol=1e-5)
+    with pytest.raises(ValueError):
+        DifferenceLane(full, small, 0.5)  # the lane's schedule is another time's
+
+
+def test_layer_reuse_across_frames():
+    """pi05_train/reuse.py: all layers give the model's own passes, an unchanged frame gives them with any set of layers, skipped layers
+    get gradients through the earlier frame, and prompt rows are matched by token."""
+    import torch
+
+    from pi05_train import reuse as R
+
+    assert R.parse("0:27:2/0:16:2", 27, 16) == (frozenset(range(0, 27, 2)), frozenset(range(0, 16, 2)))
+    assert R.parse(":/:", 3, 2) == (frozenset(range(3)), frozenset(range(2)))
+    assert R.row_map([7, 1, 2, 9], [7, 1, 5, 2, 9], 2, 8, 6)[:4] == [0, 1, 2, 3]
+    assert R.row_map([7, 1, 2, 9], [7, 1, 5, 2, 9], 2, 8, 6)[5:] == [4, 5, 5]  # tokens 2 and 9, then padding
+    assert R.row_map([7, 8, 9], [7, 9], 1, 3, 4) == [0, 1, 3]
+
+    m = _tiny_siglip()
+    g = torch.Generator().manual_seed(0)
+    a, b = (torch.randint(0, 256, (2, 224, 224, 3), dtype=torch.uint8, generator=g) for _ in range(2))
+    with torch.no_grad():
+        added = []
+        full = R.vision(m, a, record=added)
+        assert torch.equal(full, m.vision(a)) and len(added) == m.VL
+        assert torch.allclose(R.vision(m, a, frozenset([1, 4]), added), full, atol=1e-4)
+        assert torch.allclose(R.vision(m, b, frozenset(range(m.VL)), added), m.vision(b), atol=1e-6)
+        assert not torch.allclose(R.vision(m, b, frozenset([1, 4]), added), m.vision(b), atol=1e-3)
+
+    m, h = _tiny_prefix(4), torch.randn(2, 6, 2048, generator=g)
+    pos, valid = torch.arange(6).float().expand(2, -1), torch.tensor([[True] * 6, [True] * 5 + [False]])
+    for skip in (0, 1):
+        n, added = m.L - 1 - skip, []
+        with torch.no_grad():
+            want = m.prefix(h, pos, valid, skip=skip)
+            got = R.gemma(m, h, pos, valid, skip, record=added)
+            assert len(added) == n and all(torch.equal(x, y) for p, q in zip(got, want) for x, y in zip(p, q))
+            same = torch.arange(h.shape[1]).expand(len(h), -1)
+            got = R.gemma(m, h, pos, valid, skip, frozenset([0]), added, same)
+            assert all(torch.allclose(x, y, atol=1e-4) for p, q in zip(got, want) for x, y in zip(p, q))
+    w = h.clone().requires_grad_(True)
+    added = []
+    R.gemma(m, w, pos, valid, 0, record=added, checkpoint=True)
+    R.gemma(m, h + 0.1, pos, valid, 0, frozenset([0]), added, same, checkpoint=True)[-1][0].sum().backward()
+    assert w.grad is not None and float(w.grad.abs().sum()) > 0
+
+
+def test_fakequant_install_splits_fused_weights_and_quantises_inputs(monkeypatch, tmp_path):
+    """pi05_train/fakequant.py (strict 5 ms plan, stage 2): an artifact's fused gate_up weights land on the
+    checkpoint's gate / up names, the recipe's activation quantisation runs on their inputs with straight-through
+    gradients, and reference() restores the original weights and plain linears."""
+    import torch
+    import torch.nn.functional as F
+
+    from pi05_train import fakequant
+    from pi05_vllm import quant_apply as qa
+    from pi05_vllm.quant_formats import act_fake_quant
+
+    torch.manual_seed(0)
+    m = _tiny_gemma(L=2, mlp=128)
+    m.dir, m.cfg, m._cond_cache = tmp_path, {"text_config": {"num_hidden_layers": 2}}, {}
+    gu = torch.randn(256, 2048) * 0.02
+    meta = {"recipe": {"transforms": {}, "act": {"prefix_mlp_in": "fp8_token"}}, "checkpoint": str(tmp_path)}
+    monkeypatch.setattr(qa, "read_meta", lambda name: meta)
+    monkeypatch.setattr(qa, "artifact_tensors",
+                        lambda name, cfg: (meta, {"prefix_lm.layers.1.mlp.gate_up_proj.weight": gu}))
+    p = "prefix_lm.layers.1.mlp."
+    ref_gate, ref_down = m.w[p + "gate_proj.weight"], m.w[p + "down_proj.weight"]
+    info = fakequant.install(m, "toy")
+    assert info["weights"] == 2 and info["act_quantised"] == 4 and info["extra_bias"] == 0
+    assert torch.equal(m.w[p + "gate_proj.weight"], gu[:128]) and torch.equal(m.w[p + "up_proj.weight"], gu[128:])
+    assert m.w[p + "down_proj.weight"] is ref_down  # unchanged tensors are shared
+    x = torch.randn(3, 2048, requires_grad=True)
+    y = m.lin(x, p + "gate_proj")
+    assert torch.allclose(y, F.linear(act_fake_quant(x.detach(), "fp8_token"), gu[:128]))
+    assert not torch.allclose(y, F.linear(x, gu[:128]))
+    assert torch.allclose(m.lin(x, p + "up_proj"), F.linear(act_fake_quant(x.detach(), "fp8_token"), gu[128:]))
+    y.sum().backward()
+    assert torch.allclose(x.grad, gu[:128].sum(0).expand(3, -1), atol=1e-5)  # straight through (fp32 sum order)
+    h = torch.randn(3, 128)
+    assert torch.allclose(m.lin(h, p + "down_proj"), F.linear(h, ref_down))  # no activation format: plain
+    with fakequant.reference(m):
+        assert m.w[p + "gate_proj.weight"] is ref_gate and "lin" not in m.__dict__
+        assert torch.allclose(m.lin(x, p + "gate_proj"), F.linear(x, ref_gate))
+    assert "lin" in m.__dict__ and torch.equal(m.w[p + "gate_proj.weight"], gu[:128])
+
+
+def test_lora_kv_tower_covers_only_the_kv_only_layers():
+    """distill.lora_targets tower "kv" (strict 5 ms plan, stage 3): k and v of the layers depth=skip:N / kv:A.B.C leave
+    K/V-only, and of the last layer; nothing of the full layers."""
+    from pi05_train.distill import lora_targets
+
+    m = _tiny_gemma(L=6)
+    names = lora_targets(m, ["kv"], skip=2)
+    assert names == [f"prefix_lm.layers.{i}.self_attn.{s}_proj" for i in (3, 4, 5) for s in "kv"]
+    names = lora_targets(m, ["kv"], skip=0, kv_only=frozenset([1]))
+    assert names == [f"prefix_lm.layers.{i}.self_attn.{s}_proj" for i in (1, 5) for s in "kv"]
+
+
+def test_difference_student_derivative():
+    """--derivative: the newest frame enters only through its first layers, as a central difference around the earlier frame, with the prepared
+    prompt; on a model that is linear in them it is the plain difference policy."""
+    import types
+
+    import torch
+
+    from pi05_train.train_diff import DiffStudent, calm_loss, capped, weighted_mse
+
+    st = object.__new__(DiffStudent)
+    st.time, st.cut, st.dstep, asked = 0.7, 14, 0.5, []
+
+    def rest(h, ids, checkpoint=False):
+        asked.append(list(ids))
+        n = len(ids)
+        return [(h.view(n, 2, -1).mean(dim=(1, 2)), torch.zeros(n))], torch.ones(n, 1, dtype=torch.bool), torch.zeros(n)
+
+    st.hidden, st.rest = lambda imgs, checkpoint=False: imgs.float(), rest
+    power = 1
+    st.m = types.SimpleNamespace(velocity=lambda kv, valid, pos0, x, t: kv[0][0][:, None, None, None] ** power * 0.1 + 0.5 * x)
+    new, old = torch.randn(2, 2, 4, 3), torch.randn(2, 2, 4, 3)
+    x_old, noise = torch.randn(2, 3, 6, 4), torch.randn(2, 3, 6, 4)
+    got = st.correct(x_old, noise, new, [["new"], ["new"]], old, [["old"], ["old"]])
+    mean = lambda v: v.mean(dim=(1, 2, 3))[:, None, None, None]  # noqa: E731
+    assert torch.allclose(got, x_old[:, :, 1:] - 0.7 * 0.1 * (mean(new) - mean(old)), atol=1e-5)
+    assert asked == [[["old"], ["old"]] * 3]
+    power = 2
+    got = st.correct(x_old, noise, new, [["new"], ["new"]], old, [["old"], ["old"]])
+    assert torch.allclose(got, x_old[:, :, 1:] - 0.7 * 0.1 * 2 * mean(old) * (mean(new) - mean(old)), atol=1e-5)
+
+    x, sd = torch.ones(1, 1, 8, 8), torch.full((8,), 0.5)
+    assert torch.isclose(((capped(x, 0 * x, sd, 5.0) / sd) ** 2).sum().sqrt(), torch.tensor(5.0)) and torch.equal(capped(x, 0 * x, sd, 50.0), x)
+    y = torch.randn(2, 4, 14, 32)
+    one = torch.ones(8)
+    flat = y[:, :1].expand(-1, 4, -1, -1)  # no variance across noises: every frame divided by calm alone
+    assert torch.isclose(calm_loss(y + 0.3, y, flat, 8, one, 0.5), weighted_mse(y + 0.3, y, 8) / 0.5, atol=1e-5)
+
+
+def _tiny_policy(layers: int = 3, vit: int = 4, width: int = 64):
+    """A whole Pi05Torch with small random weights: SigLIP, projector, Gemma and the action expert."""
+    import torch
+
+    from pi05_train.model import Pi05Torch
+
+    g = torch.Generator().manual_seed(3)
+    w = dict(_tiny_siglip(vit).w)
+    rnd = lambda out, inp: torch.randn(out, inp, generator=g) * inp**-0.5  # noqa: E731
+    w["multi_modal_projector.weight"], w["multi_modal_projector.bias"] = rnd(2048, 1152), torch.zeros(2048)
+    w["prefix_lm.embed_tokens.weight"] = torch.randn(50, 2048, generator=g) * 2048**-0.5
+    for tower, d in (("prefix_lm", 2048), ("expert", width)):
+        for i in range(layers):
+            q = f"{tower}.layers.{i}."
+            for name, (n, k) in {"self_attn.q_proj": (2048, d), "self_attn.k_proj": (256, d), "self_attn.v_proj": (256, d),
+                                 "self_attn.o_proj": (d, 2048), "mlp.gate_proj": (96, d), "mlp.up_proj": (96, d), "mlp.down_proj": (d, 96)}.items():
+                w[f"{q}{name}.weight"] = rnd(n, k)
+            for n in ("input_layernorm", "post_attention_layernorm"):
+                if tower == "prefix_lm":
+                    w[f"{q}{n}.weight"] = 0.1 * torch.randn(d, generator=g)
+                else:
+                    w[f"{q}{n}.dense.weight"], w[f"{q}{n}.dense.bias"] = rnd(3 * d, d), 0.5 * torch.randn(3 * d, generator=g)
+    w["expert.norm.dense.weight"], w["expert.norm.dense.bias"] = rnd(3 * width, width), 0.1 * torch.randn(3 * width, generator=g)
+    for name, (n, k) in {"time_mlp_in": (width, width), "time_mlp_out": (width, width), "action_in_proj": (width, 32),
+                         "action_out_proj": (32, width)}.items():
+        w[f"expert.{name}.weight"], w[f"expert.{name}.bias"] = rnd(n, k), 0.1 * torch.randn(n, generator=g)
+    cfg = {"text_config": {"num_hidden_layers": layers}, "vision_config": {"num_hidden_layers": vit}, "action_horizon": 15,
+           "action_dim": 32, "action_expert_config": {"hidden_size": width}}
+    return Pi05Torch(device="cpu", dtype=torch.float32, weights=w, cfg=cfg)
+
+
+def test_difference_student_same_rows_and_extra():
+    """--rows same: the model's own change at the same noise rows, whole or as a derivative; --extra changes nothing until it is trained, its
+    state vector enters the derivative like the images, and its correction lands on the robot's dimensions."""
+    import types
+
+    import torch
+
+    from pi05_train.train_diff import DiffStudent, Extra
+
+    st = object.__new__(DiffStudent)
+    st.time, st.cut, st.dstep, st.rows, st.sets = 0.7, 14, 0.5, "same", None
+
+    def rest(h, ids, checkpoint=False):
+        n = len(ids)
+        return [(h.view(n, 2, -1).mean(dim=(1, 2)), torch.zeros(n))], torch.ones(n, 1, dtype=torch.bool), torch.zeros(n)
+
+    def velocity(kv, valid, pos0, x, t, cond=None):
+        more = 0.0 if cond is None else cond.mean(1)
+        return (kv[0][0] + more)[:, None, None, None] * 0.1 + 0.5 * x
+
+    st.hidden, st.rest = lambda imgs, checkpoint=False: imgs.float(), rest
+    st.prefix = lambda imgs, ids, checkpoint=False: rest(imgs.float(), ids)
+    st.m = types.SimpleNamespace(velocity=velocity)
+    new, old, ids = torch.randn(2, 2, 4, 3), torch.randn(2, 2, 4, 3), [["p"], ["q"]]
+    eps, x_old = torch.randn(2, 3, 15, 32), torch.randn(2, 3, 15, 32)
+    assert torch.equal(st.to_rows(eps), eps) and torch.equal(st.start(x_old), x_old[:, :, :-1])
+    mean = lambda v: v.mean(dim=(1, 2, 3))[:, None, None, None]  # noqa: E731
+    want = x_old[:, :, :-1] - 0.07 * (mean(new) - mean(old))
+    for cut in (14, 0):
+        st.cut = cut
+        assert torch.allclose(st.correct(x_old, eps, new, ids, old, ids), want, atol=1e-5)
+    states = {"s_new": torch.full((2, 8), 0.1), "s_pred": torch.zeros(2, 8), "s_old": torch.zeros(2, 8)}
+    st.extra = Extra(16, 14)
+    for cut in (14, 0):
+        st.cut = cut
+        assert torch.allclose(st.correct(x_old, eps, new, ids, old, ids, states=states), want, atol=1e-5)
+    torch.nn.init.constant_(st.extra.enc[-1].bias, 2.0)
+    torch.nn.init.constant_(st.extra.head[-1].bias, 1.0)
+    more = torch.zeros(32)
+    more[:8] = 0.15
+    for cut in (14, 0):
+        st.cut = cut
+        assert torch.allclose(st.correct(x_old, eps, new, ids, old, ids, states=states), want - 0.07 * 2.0 + more, atol=1e-5)
+    st.lora = types.SimpleNamespace(ab={})
+    assert {k.split(".")[0] for k in st.trained()} == {"extra"}
+    net = Extra(16, 14, image=True)  # the image part: zero until trained, then on the first 8 actions, gradients everywhere
+    h0, h1, start = torch.randn(2, 2, 256, 1152), torch.randn(2, 2, 256, 1152), x_old[:, :, :-1]
+    assert not net.fix(states, start, (h0, h1)).any()
+    torch.nn.init.normal_(net.image.out.weight, std=0.1)
+    got = net.fix(states, start, (h0, h1))
+    assert got.shape == (2, 3, 14, 8) and got[:, :, :8].any() and not got[:, :, 8:].any()
+    got.square().sum().backward()
+    assert all(v.grad is not None and v.grad.any() for k, v in net.image.named_parameters())
+
+
+def test_fast_vjp_matches_autograd():
+    """pi05_train/fast_vjp.py: the hand-written forward pass gives the model's actions, and its backward pass autograd's gradients, for every
+    cotangent, through the expert's steps, Gemma and SigLIP's last layers; choose() keeps the whole row space when it may."""
+    import torch
+    import torch.nn.functional as F
+
+    from pi05_train.fast_vjp import FastVJP
+    from pi05_train.model import assemble
+
+    m, cut, g = _tiny_policy(), 2, torch.Generator().manual_seed(5)
+    h1, ids, eps = torch.randn(2, 256, 1152, generator=g), [3, 7, 11, 2], torch.randn(15, 32, generator=g)
+    for schedule in ("euler10", "warp4s070"):
+        V = FastVJP(m, cut, schedule)
+        f = V.forward(h1, ids, eps)
+        leaf = h1.clone().requires_grad_(True)
+        x = leaf
+        for i in range(cut, m.VL):
+            x = m._vision_layer(i, x)
+        p = "vision_tower.vision_model.post_layernorm."
+        tok = m.lin(F.layer_norm(x, (1152,), m.w[p + "weight"], m.w[p + "bias"], 1e-6), "multi_modal_projector", True)
+        h, pos, valid, _, pos0 = assemble(m, tok.view(1, 512, -1), torch.arange(512).float(), None, [ids])
+        want = m.sample(m.prefix(h, pos, valid), valid, pos0, eps[None, None], schedule)[0, 0]
+        assert torch.allclose(f["x"], want.detach(), atol=2e-4, rtol=2e-4)
+        c = torch.randn(3, 15, 32, generator=g)
+        kv = V.expert_backward(f, c)
+        got = V.prefix_backward(f, kv)
+        ref = torch.stack([torch.autograd.grad((want * ci).sum(), leaf, retain_graph=True)[0] for ci in c])
+        assert got.shape == ref.shape == (3, 2, 256, 1152) and float(ref.norm()) > 0
+        assert float((got - ref).norm() / ref.norm()) < 2e-3
+        n = f["n"]
+        near = lambda a, b: float((a - b).norm() / b.norm()) < 1e-4  # noqa: E731
+        assert near(V.prefix_backward(f, kv, rows=torch.arange(n)), got)
+        cut_f, small = {**f, "gemma": list(f["gemma"])}, V.compact(f, units=0.5)
+        for i, s in enumerate(f["gemma"][:-1]):  # half the MLP units = the others' slopes and activations at 0
+            keep = torch.stack([(small[i][-1]["down"] == c[:, None]).all(0).any() for c in m.w[f"prefix_lm.layers.{i}.mlp.down_proj.weight"].T])
+            assert int(keep.sum()) == 48
+            cut_f["gemma"][i] = (*s[:-2], s[-2] * keep, s[-1] * keep)
+        assert near(V.prefix_backward(f, kv, units=0.5), V.prefix_backward(cut_f, kv))
+        assert not near(V.prefix_backward(f, kv, units=0.5), got)
+        few = V.prefix_backward(f, kv, units=0.25, rows=torch.cat([torch.arange(100, 400), torch.arange(512, n)]), text=True)
+        assert few[0].shape == got.shape and few[1].shape == (3, len(ids), 2048)
+        u = V.choose(kv, 3)  # all 3 directions: U (U' J) = J
+        again = V.prefix_backward(f, [tuple(torch.einsum("or,o...->r...", u, t) for t in pair) for pair in kv])
+        assert float((torch.einsum("or,r...->o...", u, again) - ref).norm() / ref.norm()) < 2e-3
+
+
+def _last_row(V, f, c, d, vec):
+    """The part of the products that belongs to the last action row (training drops it)."""
+    import torch
+
+    last = torch.zeros_like(c)
+    last[:, -1] = c[:, -1]
+    back, more = V.expert_backward(f, last, cond=True)
+    return torch.einsum("rjkl,jkl->r", V.prefix_backward(f, back), d) + more @ vec[0]
+
+
+def test_fast_vjp_of_the_small_model():
+    """FastVJP(time=, skip=, pool=): the difference policy's S (pooled tokens, a skipped layer, one expert pass) against autograd through
+    DiffStudent's own forward pass, with the gradient for the --extra vector."""
+    import torch
+
+    from pi05_train.fast_vjp import FastVJP
+    from pi05_train.train_diff import DiffStudent
+
+    st = object.__new__(DiffStudent)
+    st.m, st.cut, st.skip, st.time, st.tokens = _tiny_policy(layers=4), 2, 1, 0.7, "pool2"
+    g = torch.Generator().manual_seed(6)
+    h1, ids, x_t, c = torch.randn(2, 256, 1152, generator=g), [3, 7, 11, 2, 9], torch.randn(15, 32, generator=g), torch.randn(3, 15, 32, generator=g)
+    leaf, cond = h1.clone().requires_grad_(True), torch.zeros(1, 64, requires_grad=True)
+    kv, valid, pos0 = st.rest(leaf, [ids])
+    want = x_t - 0.7 * st.m.velocity(kv, valid, pos0, x_t[None, None], torch.full((1, 1), 0.7), cond=cond)[0, 0]
+    V = FastVJP(st.m, 2, time=0.7, skip=1, pool=True)
+    f = V.forward(h1, ids, x_t)
+    assert torch.allclose(f["x"], want.detach(), atol=2e-4, rtol=2e-4)
+    back, more = V.expert_backward(f, c, cond=True)
+    got = V.prefix_backward(f, back)
+    ref = [torch.autograd.grad((want * ci).sum(), (leaf, cond), retain_graph=True) for ci in c]
+    for a, b in ((got, torch.stack([r[0] for r in ref])), (more, torch.cat([r[1] for r in ref]))):
+        assert a.shape == b.shape and float(b.norm()) > 0 and float((a - b).norm() / b.norm()) < 2e-3
+
+    # training's forward-mode derivative is the same product, and gradients reach the weights through it
+    st.rows, st.dstep, st.lora = "same", 0.0, None
+    d, vec = 0.3 * torch.randn(2, 256, 1152, generator=g), torch.randn(1, 64, generator=g)
+    st.hidden = lambda imgs, checkpoint=False: torch.cat([h1 + d, h1])
+    name = "prefix_lm.layers.1.mlp.down_proj.weight"
+    st.m.w[name].requires_grad_(True)
+    imgs = torch.zeros(1, 2, 2)
+    dv = st._change_by_derivative(x_t[None, None], imgs, imgs, [ids], False, vec)[0, 0]
+    want = torch.einsum("rjkl,jkl->r", got, d) + more @ vec[0]
+    assert torch.allclose(-0.7 * (dv * c[:, :-1]).sum((1, 2)), want - _last_row(V, f, c, d, vec), rtol=5e-3, atol=1e-4)
+    dv.square().sum().backward()
+    assert float(st.m.w[name].grad.norm()) > 0
+
+
+def test_derivative_policy_parts():
+    """pi05_train/derivative.py: the images' part is the derivative at the older frame times the newest change, the state's part a slope per
+    bin times the bins off, and capped() shortens only the samples that moved too far."""
+    import numpy as np
+    import torch
+
+    from pi05_train.derivative import Derivative, capped
+
+    D = object.__new__(Derivative)
+    D.step, D.bins = 0.1, 4
+    w = torch.randn(3, 5, 8)
+
+    def actions(h, ids, eps, robot=8, schedule="euler10"):  # quadratic in the hidden state, quadratic in the first state value, linear in the second
+        a = h.flatten(1).sum(1)[:, None, None, None] ** 2 * w
+        s = torch.tensor([0.01 * v[0] ** 2 + 0.5 * v[1] for v in ids])[:, None, None, None]
+        return a + s
+
+    D.actions = actions
+    h0, h1, h4 = (torch.randn(2, 4, 6) for _ in range(3))
+    vals, old_vals, off = [10, 20, 0, 0, 0, 0, 0, 0], [6, 25, 0, 0, 0, 0, 0, 0], np.array([2, -3, 0, 0, 0, 0, 0, 0])
+    base, ((lin1, st1, grip), (lin4, st4, _)) = D.parts((h1, vals), [(h1, vals), (h4, old_vals)], h0 - h1, off, list, torch.zeros(1), batch=3)
+    assert torch.allclose(base, h1.sum() ** 2 * w + 1.0 + 10.0, atol=1e-4)
+    assert torch.allclose(lin1, 2 * h1.sum() * (h0 - h1).sum() * w, atol=1e-2) and torch.allclose(lin4, 2 * h4.sum() * (h0 - h1).sum() * w, atol=1e-2)
+    assert torch.allclose(st1, torch.full_like(st1, 0.02 * 10 * 2 - 1.5), atol=1e-4)
+    assert torch.allclose(st4, torch.full_like(st4, 0.02 * 6 * 2 - 1.5), atol=1e-4) and not grip.any()
+
+    d, sd = np.ones((2, 10, 8)), np.full(8, 0.5)
+    d[1] *= 0.01
+    c = capped(d, sd, cap=4.0)
+    assert np.isclose(np.sqrt(((c[0, :8] / sd) ** 2).sum()), 4.0) and np.array_equal(c[1], d[1]) and np.allclose(c[0, 9], c[0, 0])

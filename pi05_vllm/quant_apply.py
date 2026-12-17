@@ -43,10 +43,11 @@ CLASSES = {
     "expert_mlp_out": ("expert.layers.{i}.mlp.down_proj",),
     "expert_attn": ("expert.layers.{i}.self_attn.qkv_proj", "expert.layers.{i}.self_attn.o_proj"),
     "siglip_qkv": (VT + "encoder.layers.{i}.self_attn.qkv_proj",),
+    "prefix_qkv": ("prefix_lm.layers.{i}.self_attn.qkv_proj",),
 }
 MLP_CLASSES = ("prefix_mlp_in", "prefix_mlp_out", "siglip_fc1", "siglip_fc2", "expert_mlp_in", "expert_mlp_out")
 ACT_CLASSES = ("prefix_mlp_in", "prefix_mlp_out", "siglip_fc1", "siglip_fc2")  # module calls in every path
-HOOK_CLASSES = ACT_CLASSES + ("siglip_qkv",)  # activation quantisation and W8A8 kernels wired (kernel_ops, hooks)
+HOOK_CLASSES = ACT_CLASSES + ("siglip_qkv", "prefix_qkv")  # activation quantisation and W8A8 kernels wired (kernel_ops, hooks)
 
 FOLD_ROTATE = {"fold_prefix": True, "fold_siglip": True, "rotate_seed": 0}
 _Q2 = {"prefix_mlp_in": ("nvfp4", "gptq"), "siglip_fc1": ("nvfp4", "gptq"), "prefix_mlp_out": ("fp8_channel", "rtn"),
@@ -81,6 +82,10 @@ RECIPES = {
     # 22 us per layer at 512 rows). Derived from q1a on the CPU (scripts/derive_artifact.py --keep-bias).
     "q1v": {"transforms": {}, "weights": {c: ("fp8_channel", "rtn") for c in MLP_CLASSES + ("siglip_qkv",)},
             "act": {c: "fp8_token" for c in ACT_CLASSES + ("siglip_qkv",)}},
+    # q1p: q1v plus W8A8 FP8 prefix qkv projections (bias-free, round to nearest; 8.4 against 21 us per layer at 176 rows).
+    # The first FP8 gate (a numerical one, REPORT.md "FP8 validation gate") rejected them; R1 had not scored them.
+    "q1p": {"transforms": {}, "weights": {c: ("fp8_channel", "rtn") for c in MLP_CLASSES + ("siglip_qkv", "prefix_qkv")},
+            "act": {c: "fp8_token" for c in ACT_CLASSES + ("siglip_qkv", "prefix_qkv")}},
     # q1vb: q1v plus E4M3 row-scaled expert attention projections (as q1b on q1a). q1v4e: q1v with every expert
     # linear (MLPs and attention projections) as int4 with group-128 scales, round to nearest (rtn4e passed R1 on
     # its own), read by the skinny split-K kernels (WFMT 2). Both derived from q1v on the CPU.
@@ -100,7 +105,8 @@ def layer_counts(config) -> dict[str, int]:
     n_vit = config.vision_config.num_hidden_layers
     n_exp = config.action_expert_config.num_hidden_layers
     return {"prefix_mlp_in": n_text - 1, "prefix_mlp_out": n_text - 1, "siglip_fc1": n_vit, "siglip_fc2": n_vit,
-            "expert_mlp_in": n_exp, "expert_mlp_out": n_exp, "expert_attn": n_exp, "siglip_qkv": n_vit}
+            "expert_mlp_in": n_exp, "expert_mlp_out": n_exp, "expert_attn": n_exp, "siglip_qkv": n_vit,
+            "prefix_qkv": n_text}
 
 
 def target_modules(config, classes) -> list[tuple[str, str]]:
@@ -482,7 +488,7 @@ def recipe_formats_ok(recipe: dict, config) -> list[str]:
     problems = []
     k_of = {"prefix_mlp_in": config.text_config.hidden_size, "prefix_mlp_out": config.text_config.intermediate_size,
             "siglip_fc1": config.vision_config.hidden_size, "siglip_fc2": config.vision_config.intermediate_size,
-            "siglip_qkv": config.vision_config.hidden_size,
+            "siglip_qkv": config.vision_config.hidden_size, "prefix_qkv": config.text_config.hidden_size,
             "expert_mlp_in": config.action_expert_config.hidden_size,
             "expert_mlp_out": config.action_expert_config.intermediate_size}
     for cls, (fmt, method) in recipe["weights"].items():
@@ -501,3 +507,14 @@ def recipe_formats_ok(recipe: dict, config) -> list[str]:
 
 
 RECIPES["q3ra"] = {**RECIPES["q3r"], "act": {c: "nvfp4" for c in ACT_CLASSES}}
+# q2f / q2g (2026-12-17, plan stage 0f): q1a with Gemma's MLPs in W4A4 NVFP4 (GPTQ weights, dynamic NVFP4
+# activations) and no fold or Hadamard rotation, which q2ra/q3ra had (MR-GPTQ, arXiv 2509.23202, finds rotation hurts
+# NVFP4; FlashRT runs π0.5's MLPs in NVFP4 without it). q2f: gate_up and down; q2g: gate_up only, down stays W8A8.
+# SigLIP and the expert keep q1a's FP8; derive_artifact.py adds SigLIP's FP8 qkv as for q1v (q2fv, q2gv).
+RECIPES["q2f"] = {"transforms": {},
+                  "weights": {**RECIPES["q1a"]["weights"], "prefix_mlp_in": ("nvfp4", "gptq"),
+                              "prefix_mlp_out": ("nvfp4", "gptq")},
+                  "act": {**RECIPES["q1a"]["act"], "prefix_mlp_in": "nvfp4", "prefix_mlp_out": "nvfp4"}}
+RECIPES["q2g"] = {"transforms": {},
+                  "weights": {**RECIPES["q1a"]["weights"], "prefix_mlp_in": ("nvfp4", "gptq")},
+                  "act": {**RECIPES["q1a"]["act"], "prefix_mlp_in": "nvfp4"}}

@@ -41,6 +41,6 @@ case "$what" in
       "$M" volume get --force "$VOL" "/$p" "$(dirname "$p")/"
     done ;;
   push) for p in "$@"; do "$M" volume put -f "$VOL" "${p%/}" "/${p%/}"; done ;;
-  stop) "$M" app stop "${1:?app id}" ;;
+  stop) "$M" app stop -y "${1:?app id}" ;;  # -y: no confirmation prompt (needed without a terminal)
   *) echo "unknown command $what: see the header of $0" >&2; exit 2 ;;
 esac

@@ -1,0 +1,1902 @@
+{
+ "env": {
+  "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "capability": [
+   12,
+   0
+  ],
+  "sms": 188,
+  "mem_gb": 95.1,
+  "l2_bytes": 134217728,
+  "torch": "2.13.0+cu129",
+  "cuda": "12.9",
+  "slurm_job": "1381",
+  "mps_pct": null,
+  "time": "2026-12-12T10:20:25"
+ },
+ "setup": {
+  "engine_load_s": 36.3,
+  "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "iters": 10,
+  "reps": 5,
+  "pdl": true
+ },
+ "base": {
+  "file": "results/tuned_step_attn.json",
+  "splitk": {
+   "2560,1024,0,0": [
+    32,
+    128,
+    8,
+    8,
+    1
+   ],
+   "1024,2048,0,0": [
+    32,
+    512,
+    4,
+    4,
+    1
+   ],
+   "4096,1024,1,1": [
+    32,
+    256,
+    4,
+    4,
+    1
+   ],
+   "1024,4096,1,0": [
+    16,
+    512,
+    8,
+    2,
+    1
+   ],
+   "4096,1024,0,1": [
+    64,
+    64,
+    16,
+    8,
+    1
+   ],
+   "1024,4096,0,0": [
+    16,
+    512,
+    8,
+    8,
+    1
+   ]
+  },
+  "attn": {
+   "config": [
+    16,
+    64,
+    8,
+    8,
+    2
+   ],
+   "preload": true,
+   "pre_blocks": 1,
+   "balanced": true,
+   "coop": true
+  }
+ },
+ "P6": {
+  "spec": "schedule=parz3s10,weights=q1a,kernels=best,depth=skip:1",
+  "keys": {
+   "qkv": [
+    [
+     2560,
+     1024,
+     0,
+     false
+    ]
+   ],
+   "o": [
+    [
+     1024,
+     2048,
+     0,
+     false
+    ]
+   ],
+   "gate_up": [
+    [
+     4096,
+     1024,
+     1,
+     true
+    ]
+   ],
+   "down": [
+    [
+     1024,
+     4096,
+     1,
+     false
+    ]
+   ]
+  },
+  "result": {
+   "production_ms": 4.38397102355957,
+   "tuned_ms": 3.629974365234375,
+   "final_runs": {
+    "production": [
+     4.383513641357422,
+     4.384025573730469,
+     4.383900833129883,
+     4.38397102355957,
+     4.38403205871582
+    ],
+    "tuned": [
+     3.629974365234375,
+     3.631840133666992,
+     3.629721450805664,
+     3.6300991058349608,
+     3.628867340087891
+    ]
+   },
+   "drift": 0.0030728564597666264,
+   "attn": {
+    "config": [
+     16,
+     64,
+     8,
+     8,
+     2
+    ],
+    "preload": true,
+    "pre_blocks": 1,
+    "balanced": true,
+    "coop": true
+   },
+   "splitk": {
+    "2560,1024,0,0": [
+     32,
+     128,
+     8,
+     8,
+     1
+    ],
+    "1024,2048,0,0": [
+     32,
+     512,
+     4,
+     4,
+     1
+    ],
+    "4096,1024,1,1": [
+     32,
+     256,
+     4,
+     4,
+     1
+    ],
+    "1024,4096,1,0": [
+     16,
+     512,
+     8,
+     2,
+     1
+    ]
+   }
+  },
+  "measurements": [
+   {
+    "tag": "production",
+    "ms": 4.6243,
+    "deterministic": true,
+    "drift": null,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (32, 128, 1, 4, 3)",
+    "ms": 4.9711,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (16, 128, 1, 4, 3)",
+    "ms": 5.475,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (16, 128, 2, 4, 3)",
+    "ms": 5.4896,
+    "deterministic": true,
+    "drift": 0.00295985396951437,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (16, 128, 4, 4, 3)",
+    "ms": 5.3235,
+    "deterministic": true,
+    "drift": 0.0030706513207405806,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (32, 128, 1, 4, 3)",
+    "ms": 4.8548,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (32, 128, 2, 4, 3)",
+    "ms": 5.1912,
+    "deterministic": true,
+    "drift": 0.00295985396951437,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (32, 128, 4, 4, 3)",
+    "ms": 5.1314,
+    "deterministic": true,
+    "drift": 0.0030706513207405806,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (32, 128, 8, 4, 3)",
+    "ms": 5.4551,
+    "deterministic": true,
+    "drift": 0.0030158343724906445,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (64, 128, 1, 4, 3)",
+    "ms": 4.9937,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (64, 128, 2, 4, 3)",
+    "ms": 5.088,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (64, 128, 4, 4, 3)",
+    "ms": 5.0998,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (64, 128, 8, 4, 3)",
+    "ms": 5.6155,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (128, 128, 1, 4, 3)",
+    "ms": 4.9545,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (128, 128, 2, 4, 3)",
+    "ms": 4.999,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (128, 128, 4, 4, 3)",
+    "ms": 5.3007,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=32 (128, 128, 8, 4, 3)",
+    "ms": 5.4932,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (16, 128, 1, 4, 3)",
+    "ms": 5.1483,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (16, 128, 2, 4, 3)",
+    "ms": 5.225,
+    "deterministic": true,
+    "drift": 0.00295985396951437,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (16, 128, 4, 4, 3)",
+    "ms": 5.2256,
+    "deterministic": true,
+    "drift": 0.0030706513207405806,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (16, 128, 8, 4, 3)",
+    "ms": 5.314,
+    "deterministic": true,
+    "drift": 0.0030158343724906445,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (32, 128, 2, 4, 3)",
+    "ms": 5.1911,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (32, 128, 4, 4, 3)",
+    "ms": 5.0873,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (32, 128, 8, 4, 3)",
+    "ms": 5.3108,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (64, 128, 1, 4, 3)",
+    "ms": 4.7269,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (64, 128, 2, 4, 3)",
+    "ms": 4.9444,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (64, 128, 4, 4, 3)",
+    "ms": 4.8942,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (64, 128, 8, 4, 3)",
+    "ms": 5.2642,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (128, 128, 2, 4, 3)",
+    "ms": 5.1082,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (128, 128, 4, 4, 3)",
+    "ms": 5.3039,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=64 (128, 128, 8, 4, 3)",
+    "ms": 5.8677,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (16, 128, 1, 4, 3)",
+    "ms": 4.9558,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (16, 128, 2, 4, 3)",
+    "ms": 5.1646,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (16, 128, 4, 4, 3)",
+    "ms": 5.6628,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (16, 128, 8, 4, 3)",
+    "ms": 5.4903,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (32, 128, 1, 4, 3)",
+    "ms": 4.675,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (32, 128, 2, 4, 3)",
+    "ms": 4.998,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (32, 128, 4, 4, 3)",
+    "ms": 5.3791,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (32, 128, 8, 4, 3)",
+    "ms": 5.5657,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (64, 128, 1, 4, 3)",
+    "ms": 4.8887,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (64, 128, 2, 4, 3)",
+    "ms": 4.8147,
+    "deterministic": true,
+    "drift": 0.0029348251409828663,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (64, 128, 4, 4, 3)",
+    "ms": 4.9773,
+    "deterministic": true,
+    "drift": 0.0029840334318578243,
+    "ok": true
+   },
+   {
+    "tag": "R qkv 2560,1024,0,0 bm=128 (64, 128, 8, 4, 3)",
+    "ms": 5.7143,
+    "deterministic": true,
+    "drift": 0.0027198714669793844,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 64, 1, 4, 2)",
+    "ms": 5.3232,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 64, 1, 4, 3)",
+    "ms": 4.8587,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 64, 1, 4, 4)",
+    "ms": 4.709,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 64, 1, 8, 2)",
+    "ms": 5.1389,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 64, 1, 8, 3)",
+    "ms": 4.9497,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 64, 1, 8, 4)",
+    "ms": 4.6562,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 128, 1, 4, 2)",
+    "ms": 5.2918,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 128, 1, 8, 2)",
+    "ms": 5.0232,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 128, 1, 8, 3)",
+    "ms": 4.6739,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 256, 1, 4, 2)",
+    "ms": 4.8899,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "RF qkv 2560,1024,0,0 bm=128 (32, 256, 1, 8, 2)",
+    "ms": 4.8925,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (32, 128, 2, 4, 3)",
+    "ms": 4.6549,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (16, 128, 1, 4, 3)",
+    "ms": 4.8363,
+    "deterministic": true,
+    "drift": 0.0030175759457051754,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (16, 128, 2, 4, 3)",
+    "ms": 4.5839,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (16, 128, 4, 4, 3)",
+    "ms": 4.4988,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (16, 128, 8, 4, 3)",
+    "ms": 4.7669,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (32, 128, 1, 4, 3)",
+    "ms": 4.7835,
+    "deterministic": true,
+    "drift": 0.0030175759457051754,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (32, 128, 2, 4, 3)",
+    "ms": 4.5483,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (32, 128, 4, 4, 3)",
+    "ms": 4.4452,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (32, 128, 8, 4, 3)",
+    "ms": 4.6107,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (64, 128, 1, 4, 3)",
+    "ms": 4.9495,
+    "deterministic": true,
+    "drift": 0.0030175759457051754,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (64, 128, 2, 4, 3)",
+    "ms": 4.6506,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (64, 128, 4, 4, 3)",
+    "ms": 4.4217,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (64, 128, 8, 4, 3)",
+    "ms": 4.5838,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (128, 128, 2, 4, 3)",
+    "ms": 4.5882,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (128, 128, 4, 4, 3)",
+    "ms": 4.4773,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=32 (128, 128, 8, 4, 3)",
+    "ms": 4.8126,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (16, 128, 1, 4, 3)",
+    "ms": 4.856,
+    "deterministic": true,
+    "drift": 0.0030175759457051754,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (16, 128, 2, 4, 3)",
+    "ms": 4.6041,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (16, 128, 4, 4, 3)",
+    "ms": 4.5214,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (16, 128, 8, 4, 3)",
+    "ms": 5.0068,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (32, 128, 1, 4, 3)",
+    "ms": 4.9768,
+    "deterministic": true,
+    "drift": 0.0030175759457051754,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (32, 128, 4, 4, 3)",
+    "ms": 4.4335,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (32, 128, 8, 4, 3)",
+    "ms": 4.7802,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (64, 128, 2, 4, 3)",
+    "ms": 4.5088,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (64, 128, 4, 4, 3)",
+    "ms": 4.5155,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (64, 128, 8, 4, 3)",
+    "ms": 4.9655,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (128, 128, 4, 4, 3)",
+    "ms": 4.6959,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=64 (128, 128, 8, 4, 3)",
+    "ms": 5.3888,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (16, 128, 1, 4, 3)",
+    "ms": 4.8224,
+    "deterministic": true,
+    "drift": 0.0030175759457051754,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (16, 128, 2, 4, 3)",
+    "ms": 4.6285,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (16, 128, 4, 4, 3)",
+    "ms": 4.7295,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (16, 128, 8, 4, 3)",
+    "ms": 5.6508,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (32, 128, 1, 4, 3)",
+    "ms": 4.839,
+    "deterministic": true,
+    "drift": 0.0030175759457051754,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (32, 128, 2, 4, 3)",
+    "ms": 4.629,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (32, 128, 4, 4, 3)",
+    "ms": 4.6406,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (32, 128, 8, 4, 3)",
+    "ms": 5.2472,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (64, 128, 2, 4, 3)",
+    "ms": 4.8219,
+    "deterministic": true,
+    "drift": 0.0030263473745435476,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (64, 128, 4, 4, 3)",
+    "ms": 4.7365,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R o 1024,2048,0,0 bm=128 (64, 128, 8, 4, 3)",
+    "ms": 5.508,
+    "deterministic": true,
+    "drift": 0.0029197384137660265,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 64, 4, 4, 2)",
+    "ms": 4.8771,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 64, 4, 4, 3)",
+    "ms": 4.6244,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 64, 4, 4, 4)",
+    "ms": 4.4599,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 64, 4, 8, 2)",
+    "ms": 4.6686,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 64, 4, 8, 3)",
+    "ms": 4.6247,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 64, 4, 8, 4)",
+    "ms": 4.4472,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 128, 4, 4, 2)",
+    "ms": 4.4723,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 128, 4, 4, 4)",
+    "ms": 4.4167,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 128, 4, 8, 2)",
+    "ms": 4.5282,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 128, 4, 8, 3)",
+    "ms": 4.4112,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 128, 4, 8, 4)",
+    "ms": 4.4353,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 256, 4, 4, 2)",
+    "ms": 4.4574,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 256, 4, 4, 3)",
+    "ms": 4.529,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 256, 4, 8, 2)",
+    "ms": 4.3901,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF o 1024,2048,0,0 bm=32 (64, 256, 4, 8, 3)",
+    "ms": 4.5126,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (32, 128, 1, 4, 3)",
+    "ms": 4.3913,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (16, 128, 1, 4, 3)",
+    "ms": 4.471,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (16, 128, 2, 4, 3)",
+    "ms": 4.6307,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (32, 128, 1, 4, 3)",
+    "ms": 4.7172,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (32, 128, 2, 4, 3)",
+    "ms": 4.7247,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (32, 128, 4, 4, 3)",
+    "ms": 5.1007,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (64, 128, 1, 4, 3)",
+    "ms": 3.9519,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (64, 128, 2, 4, 3)",
+    "ms": 4.1569,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (64, 128, 4, 4, 3)",
+    "ms": 4.7066,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (64, 128, 8, 4, 3)",
+    "ms": 5.593,
+    "deterministic": true,
+    "drift": 0.0029654684476554394,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (128, 128, 1, 4, 3)",
+    "ms": 3.953,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (128, 128, 2, 4, 3)",
+    "ms": 4.5309,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (128, 128, 4, 4, 3)",
+    "ms": 6.4302,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=32 (128, 128, 8, 4, 3)",
+    "ms": 6.1836,
+    "deterministic": true,
+    "drift": 0.0029654684476554394,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (16, 128, 1, 4, 3)",
+    "ms": 4.3702,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (16, 128, 2, 4, 3)",
+    "ms": 4.5941,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (16, 128, 4, 4, 3)",
+    "ms": 5.2234,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (32, 128, 2, 4, 3)",
+    "ms": 4.4873,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (32, 128, 4, 4, 3)",
+    "ms": 5.0619,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (32, 128, 8, 4, 3)",
+    "ms": 5.8291,
+    "deterministic": true,
+    "drift": 0.0029654684476554394,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (64, 128, 1, 4, 3)",
+    "ms": 5.1871,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (64, 128, 2, 4, 3)",
+    "ms": 4.9124,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (64, 128, 4, 4, 3)",
+    "ms": 5.75,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=64 (64, 128, 8, 4, 3)",
+    "ms": 6.7867,
+    "deterministic": true,
+    "drift": 0.0029654684476554394,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (16, 128, 1, 4, 3)",
+    "ms": 4.5433,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (16, 128, 2, 4, 3)",
+    "ms": 5.4198,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (16, 128, 4, 4, 3)",
+    "ms": 6.439,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (16, 128, 8, 4, 3)",
+    "ms": 6.8289,
+    "deterministic": true,
+    "drift": 0.0029654684476554394,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (32, 128, 1, 4, 3)",
+    "ms": 4.7551,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (32, 128, 2, 4, 3)",
+    "ms": 5.1061,
+    "deterministic": true,
+    "drift": 0.002940330421552062,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (32, 128, 4, 4, 3)",
+    "ms": 6.2428,
+    "deterministic": true,
+    "drift": 0.002922497224062681,
+    "ok": true
+   },
+   {
+    "tag": "R gate_up 4096,1024,1,1 bm=128 (32, 128, 8, 4, 3)",
+    "ms": 7.8472,
+    "deterministic": true,
+    "drift": 0.0029654684476554394,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 64, 1, 4, 2)",
+    "ms": 4.3038,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 64, 1, 4, 3)",
+    "ms": 4.232,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 64, 1, 4, 4)",
+    "ms": 3.8392,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 64, 1, 8, 2)",
+    "ms": 4.1678,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 64, 1, 8, 3)",
+    "ms": 4.0857,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 64, 1, 8, 4)",
+    "ms": 3.9092,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 128, 1, 4, 2)",
+    "ms": 4.3222,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 128, 1, 4, 4)",
+    "ms": 4.0853,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 128, 1, 8, 2)",
+    "ms": 3.8485,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 128, 1, 8, 3)",
+    "ms": 3.9915,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 128, 1, 8, 4)",
+    "ms": 3.9907,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 256, 1, 4, 2)",
+    "ms": 4.3301,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 256, 1, 4, 3)",
+    "ms": 4.127,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 256, 1, 8, 2)",
+    "ms": 4.0864,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "RF gate_up 4096,1024,1,1 bm=32 (64, 256, 1, 8, 3)",
+    "ms": 4.0092,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (32, 128, 2, 4, 3)",
+    "ms": 3.8378,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (16, 128, 1, 4, 3)",
+    "ms": 4.057,
+    "deterministic": true,
+    "drift": 0.002858135150745511,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (16, 128, 2, 4, 3)",
+    "ms": 3.8908,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (16, 128, 4, 4, 3)",
+    "ms": 3.8045,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (16, 128, 8, 4, 3)",
+    "ms": 4.3929,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (32, 128, 1, 4, 3)",
+    "ms": 4.123,
+    "deterministic": true,
+    "drift": 0.002858135150745511,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (32, 128, 2, 4, 3)",
+    "ms": 3.8274,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (32, 128, 4, 4, 3)",
+    "ms": 3.7286,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (32, 128, 8, 4, 3)",
+    "ms": 4.206,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (64, 128, 1, 4, 3)",
+    "ms": 4.7482,
+    "deterministic": true,
+    "drift": 0.002858135150745511,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (64, 128, 2, 4, 3)",
+    "ms": 4.0429,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (64, 128, 4, 4, 3)",
+    "ms": 3.8115,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (64, 128, 8, 4, 3)",
+    "ms": 3.9698,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (128, 128, 2, 4, 3)",
+    "ms": 4.3003,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (128, 128, 4, 4, 3)",
+    "ms": 4.0528,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=32 (128, 128, 8, 4, 3)",
+    "ms": 4.3766,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (16, 128, 1, 4, 3)",
+    "ms": 4.153,
+    "deterministic": true,
+    "drift": 0.002858135150745511,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (16, 128, 2, 4, 3)",
+    "ms": 4.0272,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (16, 128, 4, 4, 3)",
+    "ms": 4.1006,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (16, 128, 8, 4, 3)",
+    "ms": 4.6742,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (32, 128, 1, 4, 3)",
+    "ms": 4.2743,
+    "deterministic": true,
+    "drift": 0.002858135150745511,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (32, 128, 4, 4, 3)",
+    "ms": 3.7991,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (32, 128, 8, 4, 3)",
+    "ms": 4.2149,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (64, 128, 2, 4, 3)",
+    "ms": 4.3254,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (64, 128, 4, 4, 3)",
+    "ms": 3.982,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (64, 128, 8, 4, 3)",
+    "ms": 4.3712,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (128, 128, 4, 4, 3)",
+    "ms": 4.3147,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=64 (128, 128, 8, 4, 3)",
+    "ms": 5.7741,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (16, 128, 1, 4, 3)",
+    "ms": 4.2612,
+    "deterministic": true,
+    "drift": 0.002858135150745511,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (16, 128, 2, 4, 3)",
+    "ms": 4.2128,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (16, 128, 4, 4, 3)",
+    "ms": 4.3276,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (16, 128, 8, 4, 3)",
+    "ms": 5.9252,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (32, 128, 1, 4, 3)",
+    "ms": 4.6103,
+    "deterministic": true,
+    "drift": 0.002858135150745511,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (32, 128, 2, 4, 3)",
+    "ms": 3.94,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (32, 128, 4, 4, 3)",
+    "ms": 4.4147,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (32, 128, 8, 4, 3)",
+    "ms": 5.3852,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (64, 128, 2, 4, 3)",
+    "ms": 4.8095,
+    "deterministic": true,
+    "drift": 0.0029788180254399776,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (64, 128, 4, 4, 3)",
+    "ms": 4.3332,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "R down 1024,4096,1,0 bm=128 (64, 128, 8, 4, 3)",
+    "ms": 6.8928,
+    "deterministic": true,
+    "drift": 0.0029955559875816107,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 64, 4, 4, 2)",
+    "ms": 4.0247,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 64, 4, 4, 3)",
+    "ms": 4.012,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 64, 4, 4, 4)",
+    "ms": 3.8681,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 64, 4, 8, 2)",
+    "ms": 3.7905,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 64, 4, 8, 3)",
+    "ms": 3.7698,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 64, 4, 8, 4)",
+    "ms": 3.8086,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 128, 4, 4, 2)",
+    "ms": 3.6799,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 128, 4, 4, 4)",
+    "ms": 3.7181,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 128, 4, 8, 2)",
+    "ms": 3.7269,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 128, 4, 8, 3)",
+    "ms": 3.6313,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 128, 4, 8, 4)",
+    "ms": 3.7025,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 256, 4, 4, 2)",
+    "ms": 3.8423,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 256, 4, 4, 3)",
+    "ms": 3.7317,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 256, 4, 4, 4)",
+    "ms": 4.1004,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 256, 4, 8, 2)",
+    "ms": 3.6821,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 256, 4, 8, 3)",
+    "ms": 3.709,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RF down 1024,4096,1,0 bm=32 (32, 256, 4, 8, 4)",
+    "ms": 3.9537,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (32, 32, 4, 4, 3)",
+    "ms": 3.629,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (32, 32, 2, 4, 3)",
+    "ms": 3.7569,
+    "deterministic": true,
+    "drift": 0.0031735841184854507,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (32, 32, 8, 4, 3)",
+    "ms": 4.1287,
+    "deterministic": true,
+    "drift": 0.003132254583761096,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (32, 32, 4, 4, 2)",
+    "ms": 3.7826,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (32, 32, 4, 8, 3)",
+    "ms": 3.6908,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (32, 64, 4, 4, 2)",
+    "ms": 3.8254,
+    "deterministic": true,
+    "drift": 0.002933776704594493,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (16, 32, 4, 4, 3)",
+    "ms": 3.8288,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (16, 32, 8, 4, 3)",
+    "ms": 4.1276,
+    "deterministic": true,
+    "drift": 0.003132254583761096,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (16, 32, 2, 4, 3)",
+    "ms": 3.6299,
+    "deterministic": true,
+    "drift": 0.0031735841184854507,
+    "ok": true
+   },
+   {
+    "tag": "RA nodes_attn (16, 64, 4, 4, 2)",
+    "ms": 3.862,
+    "deterministic": true,
+    "drift": 0.002933776704594493,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 4.3835,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.63,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 4.384,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.6318,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 4.3839,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.6297,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 4.384,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.6301,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 4.384,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 3.6289,
+    "deterministic": true,
+    "drift": 0.0030728564597666264,
+    "ok": true
+   }
+  ]
+ },
+ "rows": {
+  "2560,1024,0,0": [
+   128,
+   32,
+   64,
+   1,
+   8,
+   4
+  ],
+  "1024,2048,0,0": [
+   32,
+   64,
+   256,
+   4,
+   8,
+   2
+  ],
+  "4096,1024,1,1": [
+   32,
+   64,
+   64,
+   1,
+   4,
+   4
+  ],
+  "1024,4096,1,0": [
+   32,
+   32,
+   128,
+   4,
+   8,
+   3
+  ]
+ },
+ "nodes_attn": [
+  32,
+  32,
+  4,
+  4,
+  3
+ ],
+ "splitk": {
+  "2560,1024,0,0": [
+   32,
+   128,
+   8,
+   8,
+   1
+  ],
+  "1024,2048,0,0": [
+   32,
+   512,
+   4,
+   4,
+   1
+  ],
+  "4096,1024,1,1": [
+   32,
+   256,
+   4,
+   4,
+   1
+  ],
+  "1024,4096,1,0": [
+   16,
+   512,
+   8,
+   2,
+   1
+  ],
+  "4096,1024,0,1": [
+   64,
+   64,
+   16,
+   8,
+   1
+  ],
+  "1024,4096,0,0": [
+   16,
+   512,
+   8,
+   8,
+   1
+  ]
+ },
+ "attn": {
+  "config": [
+   16,
+   64,
+   8,
+   8,
+   2
+  ],
+  "preload": true,
+  "pre_blocks": 1,
+  "balanced": true,
+  "coop": true
+ }
+}

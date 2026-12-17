@@ -32,6 +32,14 @@ def clean_prompt(prompt: str) -> str:
     return prompt.strip().replace("_", " ").replace("\n", " ")
 
 
+def predict_state(s1: np.ndarray, s2: np.ndarray) -> np.ndarray:
+    """The robot state one step ahead from the last two (raw units, gripper last): the last motion continued, the gripper kept
+    within its range. On DROID 0.25 state bins off on average, against 0.94 for the last state itself (REPORT.md)."""
+    s = 2.0 * np.asarray(s1, np.float64) - np.asarray(s2, np.float64)
+    s[..., -1] = np.clip(s[..., -1], 0.0, 1.0)
+    return s
+
+
 def discretize_state(state: np.ndarray) -> np.ndarray:
     """openpi: np.digitize(state, bins=linspace(-1, 1, 257)[:-1]) - 1 (no clipping, like openpi)."""
     return np.digitize(state, bins=np.linspace(-1, 1, NUM_STATE_BINS + 1)[:-1]) - 1

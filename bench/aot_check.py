@@ -371,10 +371,81 @@ def splitk_sweep_cases():
     splitk_cases(full=True)
 
 
+def vitpar_cases():
+    """Lever vitpar: the SigLIP GEMM and LayerNorm with a layer axis, at the tuned tiles, and the group's small kernels."""
+    from pi05_vllm.ops import vit_kernels as vk
+
+    for n, k, fp8, act, res in ((3456, 1152, True, 0, False), (3456, 1152, False, 0, False), (1152, 1152, False, 0, True),
+                                (4304, 1152, True, 1, False), (1152, 4304, True, 0, True)):
+        for layers in (False, True):
+            c = vk.vit_config(n, k, fp8)
+            t = "*fp8e4nv" if fp8 else "*bf16"
+            sig = {"a_ptr": t, "w_ptr": t, "c_ptr": "*bf16", "bias_ptr": "*bf16", "res_ptr": "*bf16",
+                   "as_ptr": "*fp32" if fp8 else "*bf16", "ws_ptr": "*fp32" if fp8 else "*bf16", "stride_qs": "i32",
+                   "stride_as": "i32", "stride_gr": "i32",
+                   **{x: "i32" for x in ("M", "N", "K", "stride_am", "stride_wn", "stride_cm")}}
+            compile_kernel(vk._vit_gemm_kernel, sig,
+                           dict(BLOCK_M=c.block_m, BLOCK_N=c.block_n, BLOCK_K=c.block_k, GROUP_M=c.group_m, FP8=fp8,
+                                HAS_BIAS=True, ACT=act, HAS_RES=res, EVEN_K=k % c.block_k == 0, QUANT_OUT=False,
+                                qs_ptr=None, A_GROUP=0, LAYERS=layers), c.num_warps, c.num_stages,
+                           f"vit_gemm {n}x{k} fp8={fp8} layers={layers}",
+                           div16=("M", "N", "K", "stride_am", "stride_wn", "stride_cm"))
+    for quant in (False, True):
+        for layers in (False, True):
+            compile_kernel(vk._layer_norm_kernel,
+                           {"x_ptr": "*bf16", "w_ptr": "*bf16", "b_ptr": "*bf16", "out_ptr": "*bf16",
+                            "q_ptr": "*fp8e4nv" if quant else "*bf16", "s_ptr": "*fp32" if quant else "*bf16",
+                            "N": "i32", "eps": "fp32", "M": "i32", "rows_gx": "i32"},
+                           dict(BLOCK=2048, QUANT=quant, LAYERS=layers), 4, 1, f"layer_norm quant={quant} layers={layers}")
+    for g in (2, 3):
+        for shared in (False, True):
+            compile_kernel(vk._par_sum_kernel, {"x_ptr": "*bf16", "xs_ptr": "*bf16", "ys_ptr": "*bf16", "M": "i32",
+                                                "N": "i32"}, dict(BLOCK=2048, G=g, SHARED=shared), 4, 1,
+                           f"par_sum g={g} shared={shared}")
+    compile_kernel(vk._par_inputs_kernel, {"x_ptr": "*bf16", "p_ptr": "*bf16", "out_ptr": "*bf16", "M": "i32",
+                                           "N": "i32"}, dict(BLOCK=2048), 4, 1, "par_inputs")
+
+
+def prefetch_cases():
+    """ops/l2_prefetch.py at both eviction policies (the expert's side stream, bench/prefix_prefetch.py)."""
+    from pi05_vllm.ops import l2_prefetch as lp
+
+    for policy in ("evict_last", "evict_first", ""):
+        compile_kernel(lp._l2_prefetch_kernel, {**{f"p{i}": "*i32" for i in range(4)}, **{f"n{i}": "i64" for i in range(4)},
+                                                "sink_ptr": "*i32"}, dict(BLOCK=4096, POLICY=policy), 8, 1, f"prefetch {policy or 'evict_normal'}")
+
+
+def w4a8_cases():
+    """ops/w4a8.py: the lin4 GEMM at the tiles bench/w4a8_bench.py sweeps, and the split-K sum."""
+    from pi05_vllm.ops import w4a8
+
+    for bm, bn, bk, split, nw, ns in ((64, 128, 64, 1, 4, 3), (64, 128, 128, 1, 8, 3), (128, 128, 64, 1, 8, 3),
+                                      (64, 256, 64, 1, 8, 3), (64, 64, 128, 4, 4, 3), (64, 64, 64, 4, 4, 4),
+                                      (64, 32, 128, 2, 4, 3), (64, 128, 64, 8, 4, 3)):
+        compile_kernel(w4a8._lin4_gemm_kernel,
+                       {"a_ptr": "*fp8e4nv", "w_ptr": "*i32", "b_ptr": "*u8", "c_ptr": "*fp32" if split > 1 else "*bf16",
+                        "as_ptr": "*fp32", "ws_ptr": "*fp32",
+                        **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm")}},
+                       dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, LIN4=True), nw, ns,
+                       f"lin4 {bm}x{bn}x{bk} split={split} w{nw} s{ns}",
+                       div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm"))
+    for bm, bn, bk, split, nw, ns in ((64, 128, 128, 1, 4, 3), (64, 256, 128, 1, 8, 3), (64, 64, 128, 4, 4, 3),
+                                      (64, 128, 64, 2, 4, 4), (64, 128, 128, 8, 8, 3)):
+        compile_kernel(w4a8._lin4_gemm_kernel,
+                       {"a_ptr": "*fp8e4nv", "w_ptr": "*fp8e4nv", "b_ptr": "*fp8e4nv",
+                        "c_ptr": "*fp32" if split > 1 else "*bf16", "as_ptr": "*fp32", "ws_ptr": "*fp32",
+                        **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm")}},
+                       dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, LIN4=False), nw, ns,
+                       f"fp8 {bm}x{bn}x{bk} split={split} w{nw} s{ns}",
+                       div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm"))
+    compile_kernel(w4a8._split_sum_kernel, {"p_ptr": "*fp32", "c_ptr": "*bf16", "as_ptr": "*fp32", "ws_ptr": "*fp32",
+                                            "M": "i32", "N": "i32"}, dict(BLOCK=1024, SPLIT=4), 4, 1, "split_sum")
+
+
 if __name__ == "__main__":
     if os.environ.get("CUDA_VISIBLE_DEVICES", None) != "":
         sys.exit("run with CUDA_VISIBLE_DEVICES= (empty): this check must not touch a GPU")
-    which = sys.argv[1:] or ["skinny_fused", "lane", "act_quant", "nodes", "nodes_sweep", "splitk", "attn", "vit"]
+    which = sys.argv[1:] or ["skinny_fused", "lane", "act_quant", "nodes", "nodes_sweep", "splitk", "attn", "vit", "vitpar", "w4a8", "prefetch"]
     for w in which:
         globals()[f"{w}_cases"]()
     print(f"{len(FAILS)} failed" + (": " + "; ".join(FAILS) if FAILS else ""))

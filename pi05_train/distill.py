@@ -33,22 +33,27 @@ SIGLIP_LINEARS = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "s
 LAYER_RE = re.compile(r"(prefix_lm\.layers|expert\.layers|vision_tower\.vision_model\.encoder\.layers)\.(\d+)\.(.*)")
 
 
-def lora_targets(model, towers: tuple[str, ...] | list[str], skip: int = 0) -> list[str]:
-    """Linear names (without .weight) for the towers in prefix, expert, siglip. Prefix layers that only project K/V
-    (depth=skip:N and the last layer) get adapters on k and v only: nothing else of theirs is computed."""
+def lora_targets(model, towers: tuple[str, ...] | list[str], skip: int = 0,
+                 kv_only: frozenset[int] = frozenset()) -> list[str]:
+    """Linear names (without .weight) for the towers in prefix, expert, siglip, kv. Prefix layers that only project K/V
+    (depth=skip:N | kv:A.B.C and the last layer) get adapters on k and v only: nothing else of theirs is computed.
+    kv (2026-12-17, SwiftKV-style, arXiv 2410.03960): only those layers' k and v, so every full layer keeps its weights
+    (and its quantisation artifact's codes); with rank 256 the adapter spans each 256-row projection."""
     out = []
-    kv_from = model.L - 1 - skip
+    only = kv_only | frozenset(range(model.L - 1 - skip, model.L))
     for tower in towers:
         if tower == "prefix":
             for i in range(model.L):
-                names = PREFIX_LINEARS if i < kv_from else ("self_attn.k_proj", "self_attn.v_proj")
+                names = PREFIX_LINEARS if i not in only else ("self_attn.k_proj", "self_attn.v_proj")
                 out += [f"prefix_lm.layers.{i}.{s}" for s in names]
         elif tower == "expert":
             out += [f"expert.layers.{i}.{s}" for i in range(model.L) for s in PREFIX_LINEARS]
         elif tower == "siglip":
             out += [f"vision_tower.vision_model.encoder.layers.{i}.{s}" for i in range(model.VL) for s in SIGLIP_LINEARS]
+        elif tower == "kv":
+            out += [f"prefix_lm.layers.{i}.self_attn.{s}_proj" for i in sorted(only) for s in "kv"]
         else:
-            raise ValueError(f"unknown tower {tower!r} (prefix, expert, siglip)")
+            raise ValueError(f"unknown tower {tower!r} (prefix, expert, siglip, kv)")
     return out
 
 

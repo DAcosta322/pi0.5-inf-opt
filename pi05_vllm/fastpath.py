@@ -42,7 +42,7 @@ import torch
 import torch.nn.functional as F
 
 from pi05_vllm import token_select
-from pi05_vllm.lossy import PROP_BIAS, LossyConfig
+from pi05_vllm.lossy import PROP_BIAS, LossyConfig, vit_layer_groups
 from pi05_vllm.ops.dense_attn import DEFAULT_PREFIX_ATTN_CONFIG, PrefixAttention, vllm_encoder_attn_settings
 from pi05_vllm.ops.expert_attn import TritonExpertAttention
 from pi05_vllm.ops.act_quant import add_rmsnorm_fp8, gelu_mul_fp8
@@ -66,6 +66,7 @@ def pool2x2_rows(h: torch.Tensor, n_img: int, seq: int) -> torch.Tensor:
             .reshape(n_img * seq // 4, d).to(h.dtype).contiguous())
 
 class Pi05FastPath:
+    record_h: dict[int, torch.Tensor] | None = None  # Gemma layer -> [rows, 2048] buffer for that layer's input
     def __init__(self, model, *, lossy: LossyConfig | str | None = None, max_text_tokens: int = 200,
                  pdl: bool | None = None, attn_backend: str | None = None, attn_config=None):
         cfg = model.config
@@ -90,6 +91,10 @@ class Pi05FastPath:
         # SigLIP attention on ops/vit_kernels.vit_attention (one pass over the 256 keys of an image) instead of
         # FlashAttention-2 on the Triton SigLIP path; rounding points as FA2's, block-wise rescaling aside.
         self.vit_attn = os.environ.get("PI05_VIT_ATTN", "0") == "1"
+        # SigLIP's fp8 MLP with fc1's N and fc2's K zero-padded 4304 -> 4352, so fc2 has no masked K tail (job a16:
+        # 21.0 -> 15.4 us per fc2, 0.12 ms per call). The padded columns are exact zeros (GELU(0) = 0, zero codes) and
+        # the K order is unchanged: bit-exact. Per-token fp8 path only (not kernels=group, not vitpar). Off by default.
+        self.vit_fc2_pad = os.environ.get("PI05_VIT_FC2_PAD", "0") == "1"
         if (self.vit_triton or self.prefix_triton or self.prefix_triton_fp8) and os.environ.get("PI05_TUNED_VIT"):
             from pi05_vllm.ops.vit_kernels import load_tuned_vit
 
@@ -117,6 +122,16 @@ class Pi05FastPath:
                 raise ValueError(f"merge=vit:{self.merge_at} needs a SigLIP layer index below {n_vit} and an even "
                                  f"patch grid (this model: {n_vit} layers, {grid}x{grid} patches)")
             self.n_enc //= 4
+        # vitdrop=A:B: SigLIP layers A..B-1 do not run (lossy.py checks patches=all, no merge)
+        self.vit_drop = self.lossy.vit_dropped
+        if self.vit_drop and max(self.vit_drop) >= cfg.vision_config.num_hidden_layers - 1:
+            raise ValueError(f"vitdrop={self.lossy.vitdrop}: this model's SigLIP has "
+                             f"{cfg.vision_config.num_hidden_layers} layers (the last one always runs)")
+        # vitpar=A:K: SigLIP layers from A on in groups of K side by side (_vit_group); their weights stacked per group,
+        # copied on the first (uncaptured) run, when this lane's weights are the active ones.
+        self.vit_par = self.lossy.vit_par
+        self._vit_stacks: dict[int, dict] = {}
+        self._vit_pads: dict[tuple, tuple] = {}  # PI05_VIT_FC2_PAD: per SigLIP layer, its padded fc1 / fc2 operands
         self.n_img = self.lossy.num_image_tokens(ppc, self.num_images, grid)
         self.random_tokens = self.lossy.tokens.startswith("random:")
         # Selectors (token_select): static index lists (stride, pool2) or a per-call greedy pass in the graph.
@@ -190,6 +205,12 @@ class Pi05FastPath:
         self.pos_len = d[self.off_len + 4 : self.off_len + 8].view(torch.int32)  # P = img_tokens + T
         self.sel = d[self.off_sel : self.off_sel + 8 * n_sel].view(torch.int64)  # random:N token indices (sorted)
         self.noise = d[self.off_noise :].view(torch.float32).view(self.horizon, self.action_dim)
+        self.noise_gvec = None  # lever noisekeep=D: per-dimension start scale (G, with 1 at D)
+        if self.lossy.noisekeep != "none":
+            if int(self.lossy.noisekeep) >= self.action_dim:
+                raise ValueError(f"noisekeep={self.lossy.noisekeep}: the model has {self.action_dim} action dimensions")
+            self.noise_gvec = torch.full((self.action_dim,), self.lossy.noise_scale, dtype=torch.float32, device=dev)
+            self.noise_gvec[int(self.lossy.noisekeep)] = 1.0
         hn = self.h_in.numpy()
         self.np_pixels = hn[:n_pix].reshape(self.num_images, size, size, 3)
         self.np_ids = hn[self.off_ids : self.off_len].view(np.int64)
@@ -310,20 +331,25 @@ class Pi05FastPath:
             raise ValueError(f"prompt of {num_text_tokens} tokens exceeds max_text_tokens={self.max_text}")
         return tb
 
-    def _encode_rows(self, pixels: torch.Tensor) -> torch.Tensor:
-        """Model._encode_images restricted to patch rows [r0, r1): [N, (r1 - r0) * grid, 2048], not scaled."""
-        vm = self.model.vision_tower.vision_model
+    def _rows_embed(self, pixels: torch.Tensor) -> torch.Tensor:
+        """Pi05SiglipEmbeddings restricted to patch rows [r0, r1) (and a patch selector's kept patches), fp32 patch
+        embedding plus position embedding: [N, S, D] in SigLIP's dtype."""
         ps, (r0, r1) = self.patch_size, self.patch_rows
         x = pixels[:, r0 * ps : r1 * ps].permute(0, 3, 1, 2).float()
         x = x / 255.0 * 2.0 - 1.0
-        feats = F.conv2d(x, self._pe_w32, self._pe_b32, stride=ps)  # Pi05SiglipEmbeddings: fp32 patches + posemb
+        feats = F.conv2d(x, self._pe_w32, self._pe_b32, stride=ps)
         feats = feats.flatten(2).transpose(1, 2) + self._pos32
         if self.patch_sel is not None:
             if self.patch_sel[0] == "contrast":
                 self.patch_idx.copy_(token_select.patch_contrast_topk(pixels, self.patch_rows, ps, self.patch_sel[1]))
                 self.enc_pos.copy_((self._cam_off + self.patch_idx).reshape(-1))
             feats = feats.gather(1, self.patch_idx[..., None].expand(-1, -1, feats.shape[-1]))
-        h = vm.encoder(inputs_embeds=feats.to(self._vision_dtype), return_all_hidden_states=False)
+        return feats.to(self._vision_dtype)
+
+    def _encode_rows(self, pixels: torch.Tensor) -> torch.Tensor:
+        """Model._encode_images restricted to patch rows [r0, r1) on vLLM's SigLIP modules: [N, S, 2048], not scaled."""
+        vm = self.model.vision_tower.vision_model
+        h = vm.encoder(inputs_embeds=self._rows_embed(pixels), return_all_hidden_states=False)
         return self.model.multi_modal_projector(vm.maybe_layer_norm_and_apply_head(h))
 
     def _vit_cu(self, n_img: int, seq: int) -> torch.Tensor:
@@ -334,14 +360,21 @@ class Pi05FastPath:
         return self._vit_cus[key]
 
     def _encode_merged(self, pixels: torch.Tensor) -> torch.Tensor:
-        """model._encode_images with merge=vit:K on vLLM's SigLIP modules (fake-quant hooks see every layer):
-        [N, 64, 2048], not scaled."""
+        """model._encode_images with merge=vit:K, vitdrop=A:B or vitpar=A:K on vLLM's SigLIP modules (fake-quant hooks
+        see every layer that runs): [N, 64 or 256, 2048], not scaled."""
         vm = self.model.vision_tower.vision_model
         x = pixels.to(device=self.device, non_blocking=True).permute(0, 3, 1, 2).float()
         x = x / 255.0 * 2.0 - 1.0  # as model._encode_images
         h = vm.embeddings(x)  # [N, 256, D]
         n, seq, d = h.shape
-        for li, layer in enumerate(vm.encoder.layers):
+        for group in vit_layer_groups(len(vm.encoder.layers), self.vit_par):
+            li, layer = group[0], vm.encoder.layers[group[0]]
+            if li in self.vit_drop:
+                continue
+            if len(group) > 1:
+                hf = h.float()
+                h = (hf + sum(vm.encoder.layers[j](h)[0].float() - hf for j in group)).to(h.dtype)
+                continue
             if li == self.merge_at:
                 h = pool2x2_rows(h.reshape(n * seq, d), n, seq).view(n, seq // 4, d)
                 seq //= 4
@@ -353,14 +386,16 @@ class Pi05FastPath:
             img = self._vit_triton(self.pixels) if self.vit_triton else None
             if img is None and self.lossy.kernels == "group":
                 raise RuntimeError("kernels=group needs the Triton SigLIP path (PI05_VIT_TRITON=1 and fp8 MLP kernels)")
-            if img is None and self.merge_at is not None:
+            if img is None and (self.merge_at is not None or self.vit_drop or self.vit_par):
                 img = self._encode_merged(self.pixels)
             if img is None:
                 img = self.model._encode_images(self.pixels)  # the vLLM path's own encoder call
         else:
             if self.lossy.kernels == "group":
                 raise RuntimeError("kernels=group needs the full patch grid on the Triton SigLIP path")
-            img = self._encode_rows(self.pixels)
+            img = self._vit_triton(self.pixels, content_rows=True) if self.vit_triton and self.patch_sel is None else None
+            if img is None:
+                img = self._encode_rows(self.pixels)
         img = img.reshape(self.n_enc, -1)  # [n_enc, 2048], not scaled
         if self.patch_sel is not None and self.patch_sel[0] == "contrast" and self.lossy.tokens in ("all", "camera0"):
             self.positions[: self.n_img].copy_(self.enc_pos[: self.n_img])  # this call's patches
@@ -407,9 +442,100 @@ class Pi05FastPath:
             kinds.append(tuple(pair))
         return kinds
 
-    def _vit_triton(self, pixels: torch.Tensor) -> torch.Tensor | None:
+    def _vit_stack(self, step: list[int], layers, kinds) -> dict:
+        """The operands of a vitpar group's layers, stacked [K, ...] for ops/vit_kernels' *_par kernels."""
+        st = self._vit_stacks.get(step[0])
+        if st is not None:
+            return st
+        ls, ks = [layers[i] for i in step], [kinds[i] for i in step]
+
+        def stack(ts) -> torch.Tensor:
+            return torch.stack([t.detach() for t in ts]).contiguous()
+
+        def linear(name: str, mods, ops) -> dict:
+            fp8 = [op != "bf16" for op in ops]
+            if any(fp8) != all(fp8):
+                raise ValueError(f"vitpar={self.lossy.vitpar}: SigLIP layers {step} mix bf16 and fp8 {name}")
+            out = {"fp8": all(fp8), "bias": stack([m.bias for m in mods])}
+            out["w"] = stack([op.w_t.t() for op in ops] if out["fp8"] else [m.weight for m in mods])
+            out["ws"] = stack([op.ws.view(-1) for op in ops]) if out["fp8"] else None
+            return out
+
+        st = {"eps": (ls[0].layer_norm1.eps, ls[0].layer_norm2.eps), "scale": ls[0].self_attn.scale,
+              "qkv": linear("qkv", [x.self_attn.qkv_proj for x in ls], [k[0] for k in ks]),
+              "o": linear("o", [x.self_attn.out_proj for x in ls], ["bf16"] * len(ls)),
+              "fc1": linear("fc1", [x.mlp.fc1 for x in ls], [k[1] for k in ks]),
+              "fc2": linear("fc2", [x.mlp.fc2 for x in ls], [k[2] for k in ks])}
+        for i in (1, 2):
+            norms = [getattr(x, f"layer_norm{i}") for x in ls]
+            st[f"ln{i}"] = (stack([m.weight for m in norms]), stack([m.bias for m in norms]))
+        self._vit_stacks[step[0]] = st
+        return st
+
+    def _vit_padded(self, k1, k2, mlp) -> tuple:
+        """(fc1 codes [P, D], fc1 scales [P], fc1 bias [P], fc2 codes [D, P]) with P = vit_kernels.FC2_PAD: fc1's extra
+        rows and fc2's extra columns are zeros (scales 1), built once per layer outside graph capture."""
+        from pi05_vllm.ops import vit_kernels as vk
+
+        key = (k1.w_t.data_ptr(), k2.w_t.data_ptr())
+        pad = self._vit_pads.get(key)
+        if pad is not None:
+            return pad
+        assert not torch.cuda.is_current_stream_capturing(), "PI05_VIT_FC2_PAD operands are built in the warm-up runs"
+        w1, w2 = k1.w_t.t(), k2.w_t.t()  # [I, D], [D, I] E4M3
+        i, d = w1.shape
+        p = vk.FC2_PAD
+        assert w2.shape == (d, i) and i <= p, (w1.shape, w2.shape)
+        w1p = torch.zeros(p, d, dtype=w1.dtype, device=w1.device)
+        w1p[:i].copy_(w1)
+        ws1 = torch.ones(p, dtype=torch.float32, device=w1.device)
+        ws1[:i].copy_(k1.ws.view(-1))
+        b1 = torch.zeros(p, dtype=mlp.fc1.bias.dtype, device=w1.device)
+        b1[:i].copy_(mlp.fc1.bias.detach())
+        w2p = torch.zeros(d, p, dtype=w2.dtype, device=w2.device)
+        w2p[:, :i].copy_(w2)
+        pad = self._vit_pads[key] = (w1p, ws1, b1, w2p)
+        return pad
+
+    def _vit_group(self, h: torch.Tensor, st: dict, n_img: int, seq: int, heads: int, hd: int,
+                   xs: torch.Tensor | None = None) -> None:
+        """K SigLIP layers side by side on the residual stream h [rows, D], updated in place: h + sum_j (layer_j(x_j) -
+        x_j), with x_j = h or the layers' own inputs xs [K * rows, D]. One kernel per step for all K layers (9 in all;
+        each layer's rounding points are those of the one-layer path)."""
+        from vllm.vllm_flash_attn import flash_attn_varlen_func
+
+        from pi05_vllm.ops import vit_kernels as vk
+
+        rows, d = h.shape
+        k = st["ln1"][0].shape[0]
+        x = h if xs is None else xs
+
+        def linear(name: str, src: torch.Tensor, **kw) -> torch.Tensor:  # src: bf16 rows of every layer
+            op = st[name]
+            if not op["fp8"]:
+                return vk.vit_gemm_par(src, op["w"], bias=op["bias"], **kw)
+            q, s = vk.token_quant(src) if isinstance(src, torch.Tensor) else src
+            return vk.vit_gemm_par(q, op["w"], a_scale=s, w_scale=op["ws"], bias=op["bias"], **kw)
+
+        qkv = linear("qkv", vk.layer_norm_par(x, *st["ln1"], st["eps"][0], m=rows, quant=st["qkv"]["fp8"]))
+        if self.vit_attn and seq & (seq - 1) == 0:
+            attn = vk.vit_attention(qkv, k * n_img, seq, heads, hd, st["scale"])
+        else:
+            attn = torch.empty(k * rows, heads, hd, dtype=torch.bfloat16, device=self.device)
+            q, kk, v = (qkv[:, i * d:(i + 1) * d].view(k * rows, heads, hd) for i in range(3))
+            cu = self._vit_cu(k * n_img, seq)
+            flash_attn_varlen_func(q, kk, v, max_seqlen_q=seq, cu_seqlens_q=cu, max_seqlen_k=seq, cu_seqlens_k=cu,
+                                   softmax_scale=st["scale"], causal=False, out=attn, fa_version=2)
+            attn = attn.view(k * rows, d)
+        u = linear("o", attn, residual=x)
+        mid = linear("fc1", vk.layer_norm_par(u, *st["ln2"], st["eps"][1], m=rows, quant=st["fc1"]["fp8"]), gelu=True)
+        vk.par_sum_(h, linear("fc2", mid, residual=u), xs)
+
+    def _vit_triton(self, pixels: torch.Tensor, content_rows: bool = False) -> torch.Tensor | None:
         """model._encode_images with the SigLIP layers, post-norm and projector on ops/vit_kernels (8 kernels per layer;
-        vLLM's patch and position embedding). None: this lane needs vLLM's modules (fake-quant hooks)."""
+        vLLM's patch and position embedding). content_rows: the letterbox patch rows only (_rows_embed; 2026-12-16, before
+        that letterbox ran on vLLM's modules); attention then runs on FA2 when the per-image length is not a power
+        of two (vit_attention's tiles). None: this lane needs vLLM's modules (fake-quant hooks)."""
         from vllm.vllm_flash_attn import flash_attn_varlen_func
 
         from pi05_vllm.ops import vit_kernels as vk
@@ -418,9 +544,12 @@ class Pi05FastPath:
         kinds = self._vit_mlp_kinds(vm.encoder.layers)
         if kinds is None or getattr(vm, "head", None) is not None:
             return None
-        x = pixels.to(device=self.device, non_blocking=True).permute(0, 3, 1, 2).float()
-        x = x / 255.0 * 2.0 - 1.0  # as model._encode_images
-        emb = vm.embeddings(x)  # [N, S, D] bf16
+        if content_rows:
+            emb = self._rows_embed(pixels)  # [N, S, D]: S = 160 content patches per image under letterbox
+        else:
+            x = pixels.to(device=self.device, non_blocking=True).permute(0, 3, 1, 2).float()
+            x = x / 255.0 * 2.0 - 1.0  # as model._encode_images
+            emb = vm.embeddings(x)  # [N, S, D] bf16
         n_img, seq, d = emb.shape
         rows = n_img * seq
         h = emb.reshape(rows, d).contiguous()  # the residual stream, updated in place
@@ -429,7 +558,13 @@ class Pi05FastPath:
         cu = self._vit_cu(n_img, seq)
         attn_out = torch.empty(rows, heads, hd, dtype=torch.bfloat16, device=self.device)
         group = self.lossy.kernels == "group"
-        for li, (layer, (kq, k1, k2)) in enumerate(zip(vm.encoder.layers, kinds)):
+        for step in vit_layer_groups(len(kinds), self.vit_par):
+            li, layer, (kq, k1, k2) = step[0], vm.encoder.layers[step[0]], kinds[step[0]]
+            if len(step) > 1:  # vitpar=A:K
+                self._vit_group(h, self._vit_stack(step, vm.encoder.layers, kinds), n_img, seq, heads, hd)
+                continue
+            if li in self.vit_drop:  # vitdrop=A:B
+                continue
             if li == self.merge_at:  # merge=vit:K: 2x2 means of the residual stream (fp32), 64 tokens per image
                 h = pool2x2_rows(h, n_img, seq)
                 seq //= 4
@@ -443,7 +578,7 @@ class Pi05FastPath:
             else:  # W8A8 qkv (weights=q1v): LN1 emits per-token E4M3
                 xq, xs = vk.layer_norm(h, ln1.weight, ln1.bias, ln1.eps, quant=True)
                 qkv = vk.vit_gemm(xq, kq.w_t.t(), a_scale=xs, w_scale=kq.ws.view(-1), bias=sa.qkv_proj.bias)
-            if self.vit_attn:
+            if self.vit_attn and seq & (seq - 1) == 0:
                 vk.vit_attention(qkv, n_img, seq, heads, hd, sa.scale, out=attn_out.view(rows, d))
             else:
                 q, k, v = (qkv[:, i * d:(i + 1) * d].view(rows, heads, hd) for i in range(3))
@@ -462,6 +597,12 @@ class Pi05FastPath:
             if k1 == "bf16":
                 mid = vk.vit_gemm(vk.layer_norm(h, ln2.weight, ln2.bias, ln2.eps), mlp.fc1.weight, bias=mlp.fc1.bias,
                                   gelu=True)
+            elif self.vit_fc2_pad and k2 != "bf16":  # PI05_VIT_FC2_PAD: the MLP on zero-padded operands
+                w1p, ws1, b1, w2p = self._vit_padded(k1, k2, mlp)
+                xq, xs = vk.layer_norm(h, ln2.weight, ln2.bias, ln2.eps, quant=True)
+                mq, ms = vk.token_quant(vk.vit_gemm(xq, w1p, a_scale=xs, w_scale=ws1, bias=b1, gelu=True))
+                vk.vit_gemm(mq, w2p, a_scale=ms, w_scale=k2.ws.view(-1), bias=mlp.fc2.bias, residual=h, out=h)
+                continue
             else:
                 xq, xs = vk.layer_norm(h, ln2.weight, ln2.bias, ln2.eps, quant=True)
                 mid = vk.vit_gemm(xq, k1.w_t.t(), a_scale=xs, w_scale=k1.ws.view(-1), bias=mlp.fc1.bias, gelu=True)
@@ -482,32 +623,45 @@ class Pi05FastPath:
         stash = get_stash(self.stash_key)  # the tensor rope_stash writes (load_weights may re-register it)
         residual = None
         pdl = self.pdl
-        kv_from = len(self.prefix.layers) - 1 - self.lossy.skip_layers  # depth=skip:N: layers >= kv_from only K/V
+        kv_only = self.lossy.kv_only_layers(len(self.prefix.layers))  # depth=skip:N | kv:A.B.C and the last layer
+        pending = True  # h still has to be added to the residual stream (not after a K/V-only layer)
         # freeze=img:L: from layer L on, the image rows [0, n_img) only project K/V (their residual rows stay as layer
         # L-1 left them); attention queries, o_proj and the MLP run on the text rows [n_img, P) only.
         fl = self.lossy.freeze_layer
         nf = self.n_img if fl is not None else 0
-        if fl is not None and fl >= kv_from:
+        if fl is not None and fl >= min(kv_only):
             raise ValueError(f"freeze={self.lossy.freeze} with depth={self.lossy.depth}: layer {fl} is not a full layer")
         for i, layer in enumerate(self.prefix.layers):
             pre, post = self.w32[i]
-            if residual is None:
+            attn = layer.self_attn
+            qkv_op = getattr(attn.qkv_proj, "_pi05_kernel", None)  # FP8 qkv (class prefix_qkv): the norm quantises
+            q8 = getattr(qkv_op, "prequant", None) == "fp8_token" and not (nf and i > fl and pending)
+            x = None
+            if q8:
+                first = residual is None
+                residual = h if first else residual
+                src, add = (h, None if first else residual) if pending else (residual, None)
+                qkv = self._prefix_gemm_q(qkv_op, *add_rmsnorm_fp8(src, add, pre, self.eps, pdl=pdl))
+            elif residual is None:
                 residual = h  # updated in place from here on (the embeddings are not needed again)
                 x = add_rmsnorm(h, None, pre, self.eps, pdl=pdl)
-            elif nf and i > fl and i <= kv_from:  # h holds the text rows only: the image rows are normed as they are
+            elif nf and i > fl and pending:  # h holds the text rows only: the image rows are normed as they are
                 x = torch.empty_like(residual)
                 add_rmsnorm(h, residual[nf:], pre, self.eps, out=x[nf:], pdl=pdl)
                 add_rmsnorm(residual[:nf], None, pre, self.eps, out=x[:nf], pdl=pdl)
-            elif i <= kv_from:
+            elif pending:
                 x = add_rmsnorm(h, residual, pre, self.eps, pdl=pdl)
-            else:  # a skipped layer: the residual stream stopped at layer kv_from
+            else:  # after a K/V-only layer: the residual stream is as it was
                 x = add_rmsnorm(residual, None, pre, self.eps, pdl=pdl)
-            attn = layer.self_attn
-            qkv = self._prefix_linear(attn.qkv_proj, x)
+            if self.record_h is not None and i in self.record_h:  # layer i's input (pi05_vllm/prepared.py)
+                self.record_h[i].copy_(residual)
+            if not q8:
+                qkv = self._prefix_linear(attn.qkv_proj, x)
             q, _ = rope_stash(qkv, positions, cos, sin, self.stash_key, i, self.num_heads, self.head_dim, pdl=pdl)
             if layer.kv_only:
                 break
-            if i >= kv_from:
+            pending = i not in kv_only
+            if not pending:
                 continue
             res = residual
             if nf and i >= fl:  # the text rows go on alone; keys are still all P rows
@@ -555,7 +709,7 @@ class Pi05FastPath:
         # head=...: the K passes start from the head's noise scale, the last one also writes its hidden state, and
         # the head's output replaces pooler.actions (it reads the unscaled staged noise, as in training).
         g = self.head_noise if self.head is not None else self.lossy.noise_scale
-        noise = self.noise if g == 1.0 else self.noise * g
+        noise = self.noise if g == 1.0 else self.noise * (self.noise_gvec if self.noise_gvec is not None else g)
         if self.head is None:
             self.pooler._run_loop(prefix_len=self.slot_len, noise=noise, position_offset=self.pos_len)
             return
@@ -663,9 +817,10 @@ class Pi05FastPath:
 
     # ------------------------------------------------------------------------------------- calls
     def infer(self, images_u8, token_ids: Sequence[int], noise: np.ndarray | None = None,
-              seed: int | None = None) -> np.ndarray:
+              seed: int | None = None, during=None) -> np.ndarray:
         """images_u8: [num_images, 224, 224, 3] uint8, or a sequence of [224, 224, 3] uint8 arrays (already
         resize_with_pad'ed); token_ids: the prompt (BOS ... "Action: "); noise [H, action_dim] fp32.
+        during: CPU work to do while the GPU computes, called once (difference.py's change check).
         Returns normalized actions [H, action_dim] fp32."""
         st = self.model.__dict__.get("_pi05_weight_state")
         if (self.lossy.weights != "bf16" if st is None else st["active"] != self.lossy.weights):
@@ -680,7 +835,7 @@ class Pi05FastPath:
             np.copyto(self.np_pixels[k], images_u8[k], casting="no")
         if self.fallback is not None and self.padding_has_content():
             self.fallback_calls += 1
-            return self.fallback.infer(images_u8, token_ids, noise, seed)
+            return self.fallback.infer(images_u8, token_ids, noise, seed, during)
         self.np_ids[:t] = token_ids
         self.np_ids[t:tb] = 0
         self.np_len[0] = self.n_img + t
@@ -701,6 +856,8 @@ class Pi05FastPath:
         if self.time_gpu:
             self.ev_end.record()
         self.done.record()
+        if during is not None:
+            during()
         while not self.done.query():  # spin: a blocking wait can sleep the thread for ~100s of us
             pass
         if self.time_gpu:

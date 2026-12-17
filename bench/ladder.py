@@ -5,6 +5,8 @@ Per rung (a LossyConfig spec, see pi05_vllm/lossy.py): a fast lane with that con
 prompt lengths of 32 DROID frames sent as the openpi client sends them; then
   wall      fast.infer over --iters calls after --warmup (fresh host-RNG noise, as deployed): p50/p90/p99;
   gpu/host  the same with CUDA events (host = wall - GPU);
+  paced     with --pace-hz F: calls started F times a second, as a robot's control loop makes them, instead of back to
+            back (an idle GPU may lower its clocks and its caches hold other data between calls);
   stages    per-stage GPU time (profile_stages), graph node counts and kernels per replay;
   drift     relative L2 of the actions against the lossless lane on 16 frames with the same noise (a sanity
             check, not the gate: R1 / R2 decide quality).
@@ -69,6 +71,8 @@ def main() -> None:
     p.add_argument("--iters", type=int, default=1000)
     p.add_argument("--warmup", type=int, default=50)
     p.add_argument("--baseline-iters", type=int, default=200)
+    p.add_argument("--pace-hz", type=float, default=0.0, help="also time --pace-iters calls at this rate (0: off; 15)")
+    p.add_argument("--pace-iters", type=int, default=300)
     p.add_argument("--fused-epilogues", default=None, choices=("0", "1"),
                    help="PI05_FUSED_EPILOGUES for the whole engine (default: the environment's)")
     p.add_argument("--out", default=str(ROOT / "results/ladder.json"))
@@ -157,6 +161,24 @@ def main() -> None:
                     "host_ms": pcts(np.asarray(twall) - np.asarray(gpu)), "fallback_calls": lane.fallback_calls}
 
         guarded(res, ["rungs", name, "latency"], latency)
+
+        def paced(lane=lane):
+            period, wall, late = 1.0 / args.pace_hz, [], 0
+            due = time.perf_counter() + period
+            for i in range(args.pace_iters):
+                imgs, ids = prepped[i % len(prepped)]
+                late += time.perf_counter() > due
+                while (left := due - time.perf_counter()) > 0:
+                    time.sleep(left)
+                t = time.perf_counter()
+                lane.infer(imgs, ids)
+                wall.append((time.perf_counter() - t) * 1e3)
+                due += period
+            return {"hz": args.pace_hz, "wall_ms": pcts(wall), "late_starts": int(late)}
+
+        if args.pace_hz > 0:
+            guarded(res, ["rungs", name, "paced"], paced)
+            print(f"{name}: paced {res.data['rungs'][name].get('paced')}", flush=True)
         t_main = len(prepped[0][1])
         guarded(res, ["rungs", name, "stages_ms"],
                 lambda lane=lane: {k: round(v, 4) for k, v in lane.profile_stages(t_main).items()})

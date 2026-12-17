@@ -30,6 +30,7 @@ last layer's down projection may use another split-K than linear_m16 on the fake
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import torch
 import torch.nn.functional as F
@@ -184,13 +185,19 @@ class VllmNvfp4Op:
 class QuackNvfp4Op:
     """W4A4 NVFP4 through QuACK's block-scaled GEMM, the weight operand wrapped from the artifact's codes. The packed
     operand needs K / 2 divisible by 16, so K is padded to a multiple of 32 with zero blocks (SigLIP fc2: 4304 ->
-    4320). split_k: CTAs per output tile along K (SERIAL mode: partial sums in a fixed order, repeatable)."""
+    4320). split_k: CTAs per output tile along K (SERIAL mode: partial sums in a fixed order, repeatable).
+    PI05_NVFP4_SPLITK=S[:MODE] sets it for wide-K layers (prefix `down`: 26.8 us with 4:PARALLEL against 34.1 for FP8 at
+    192 rows, results/gemm_split_k.json; PARALLEL adds the partial sums in arrival order)."""
 
     def __init__(self, codes: torch.Tensor, scales: torch.Tensor, global_scale: float, device, split_k: int = 1):
         from quack.blockscaled.operand import BlockScaledOperand
         from quack.blockscaled.quantize import pack_scale_2d_to_blocked_contig
 
         n, k = codes.shape
+        spec = os.environ.get("PI05_NVFP4_SPLITK", "").partition(":")
+        self.split_mode = "SERIAL"
+        if spec[0] and k >= 4096:
+            split_k, self.split_mode = int(spec[0]), spec[2] or "SERIAL"
         self.n, self.k, self.kp, self.split_k = n, k, _round_up(k, 32), split_k
         codes, scales = codes.to(device), scales.to(device)
         if self.kp != k:
@@ -205,6 +212,7 @@ class QuackNvfp4Op:
 
     def __call__(self, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
         from quack.blockscaled.operand import BlockScaledOperand
+        from quack.gemm_config import SplitKMode
         from quack.gemm_interface import gemm
 
         shape = x.shape
@@ -213,7 +221,7 @@ class QuackNvfp4Op:
         if self.kp != self.k:
             x2 = F.pad(x2, (0, self.kp - self.k))
         a = BlockScaledOperand.quantize(x2, "nvfp4", per_tensor_scale=pts)
-        out = gemm(a, self.b, tuned=False, split_k=self.split_k)
+        out = gemm(a, self.b, tuned=False, split_k=self.split_k, split_k_mode=getattr(SplitKMode, self.split_mode))
         if bias is not None:
             out = out + bias
         return out.reshape(*shape[:-1], self.n)

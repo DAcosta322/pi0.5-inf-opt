@@ -50,6 +50,7 @@ def engine_kwargs(
         if eager
         else compilation_config(capture_sizes=capture_sizes, encoder_graph=encoder_graph, extra=extra_compilation),
         disable_log_stats=True,
+        attention_config={"flash_attn_version": 2},  # what the fast lane mirrors; vLLM's own choice on the RTX PRO 6000
     )
     kw.update(overrides)
     return kw

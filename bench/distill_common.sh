@@ -15,7 +15,8 @@ distill_eval() {
   # on modules without statistics (job d1, 2026-12-15). C4's q1v was also calibrated without the skip and deployed
   # with it.
   local calib_lev
-  calib_lev=$(printf '%s' "$lev" | tr ',' '\n' | grep -v '^depth=' | paste -sd, -)
+  # (likewise vitdrop=A:B: its SigLIP layers never run; 2026-12-16)
+  calib_lev=$(printf '%s' "$lev" | tr ',' '\n' | grep -v -E '^(depth|vitdrop)=' | paste -sd, -)
   calib_lev=${calib_lev:-lossless}
   if [[ ! -f results/quant/q1v_$name.json ]]; then
     run 40m calib_$name python scripts/calibrate_quant.py --model "$ck" --recipes q1a --suffix "_$name" \

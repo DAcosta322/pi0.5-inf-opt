@@ -28,6 +28,8 @@ import pathlib
 import torch
 import torch.nn.functional as F
 
+from pi05_vllm.lossy import vit_layer_groups
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NEG = -1e30  # additive mask value (finite: fully masked rows cannot occur, every frame has valid rows)
 
@@ -68,13 +70,33 @@ def posemb_sincos(t: torch.Tensor, dim: int, min_period: float = 4e-3, max_perio
     return torch.cat([torch.sin(s), torch.cos(s)], dim=-1)
 
 
+def plain_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, attn_mask: torch.Tensor | None = None) -> torch.Tensor:
+    """F.scaled_dot_product_attention from basic operations (fp32 softmax), for forward-mode differentiation that is itself differentiated
+    (train_diff.py --derivative-step 0): the SDPA kernels have no forward mode, and softmax's own rule works in place."""
+    s = (q @ k.transpose(-1, -2)).float() * q.shape[-1] ** -0.5
+    if attn_mask is not None:
+        s = s + attn_mask.float()
+    e = (s - s.detach().amax(-1, keepdim=True)).exp()
+    return (e / e.sum(-1, keepdim=True)).to(v.dtype) @ v
+
+
+def plain_layer_norm(x: torch.Tensor, shape, w: torch.Tensor, b: torch.Tensor, eps: float) -> torch.Tensor:
+    """F.layer_norm from basic operations in fp32: on the GPU its forward mode returns an fp32 tangent for a bf16 input."""
+    c = x.float() - x.float().mean(-1, keepdim=True)
+    return (c * torch.rsqrt(c.pow(2).mean(-1, keepdim=True) + eps) * w.float() + b.float()).to(x.dtype)
+
+
+# every attention and SigLIP layer norm of Pi05Torch; the plain ones while train_diff.py differentiates forward
+attention, layer_norm = F.scaled_dot_product_attention, F.layer_norm
+
+
 def mqa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """Attention of q [B, Hq, N, D] over one shared key/value head k, v [B, P, D] with an additive key mask
     [B, 1, 1, P]. The query heads are folded into rows (one head, Hq * N queries), so no backend copies K/V per head:
     with a mask, enable_gqa selects the math backend, which expands K/V to every head in fp32 and keeps the copies for
     the backward pass (the 2-pass sampler run with gradients through the expert ran out of memory on that)."""
     b, hq, n, d = q.shape
-    o = F.scaled_dot_product_attention(q.reshape(b, 1, hq * n, d), k[:, None], v[:, None], attn_mask=mask)
+    o = attention(q.reshape(b, 1, hq * n, d), k[:, None], v[:, None], attn_mask=mask)
     return o.view(b, hq, n, d)
 
 
@@ -117,20 +139,27 @@ class Pi05Torch:
         W, p = self.w, f"vision_tower.vision_model.encoder.layers.{i}."
         n, t, d = x.shape
         heads, hd = 16, 72
-        h = F.layer_norm(x, (d,), W[p + "layer_norm1.weight"], W[p + "layer_norm1.bias"], 1e-6)
+        h = layer_norm(x, (d,), W[p + "layer_norm1.weight"], W[p + "layer_norm1.bias"], 1e-6)
         q, k, v = (self.lin(h, p + f"self_attn.{s}_proj", True).view(n, t, heads, hd).transpose(1, 2) for s in "qkv")
-        o = F.scaled_dot_product_attention(q, k, v).transpose(1, 2).reshape(n, t, d)
+        o = attention(q, k, v).transpose(1, 2).reshape(n, t, d)
         x = x + self.lin(o, p + "self_attn.out_proj", True)
-        h = F.layer_norm(x, (d,), W[p + "layer_norm2.weight"], W[p + "layer_norm2.bias"], 1e-6)
+        h = layer_norm(x, (d,), W[p + "layer_norm2.weight"], W[p + "layer_norm2.bias"], 1e-6)
         return x + self.lin(F.gelu(self.lin(h, p + "mlp.fc1", True), approximate="tanh"), p + "mlp.fc2", True)
 
     def vision(self, pixels_u8: torch.Tensor, patches: torch.Tensor | None = None,
-               checkpoint: bool = False, pool_at: int | None = None) -> torch.Tensor:
+               checkpoint: bool = False, pool_at: int | None = None, drop=(),
+               par: tuple[int, int] | None = None, prev: list[torch.Tensor] | None = None,
+               record: list[torch.Tensor] | None = None) -> torch.Tensor:
         """[N, 224, 224, 3] uint8 -> [N, T, 2048] image tokens; `patches` (long [T]) keeps a subset of the 256
         patches (their own position embeddings), the rest never enter SigLIP. checkpoint: recompute each layer in
         the backward pass (training through SigLIP). pool_at=K (lever merge=vit:K): the residual stream is averaged
         over 2x2 patches (fp32) before layer K, so layers K.. run on 64 tokens per image, in pool2's order (8x8 cells,
-        row-major); K = 0 averages the patch and position embeddings."""
+        row-major); K = 0 averages the patch and position embeddings. drop: SigLIP layer indices that do not run
+        (lever vitdrop=A:B). par=(A, K): the layers from A on run side by side in groups of K (lever vitpar=A:K): layer
+        j of a group reads x_j and the group's output is x + sum_j (layer_j(x_j) - x_j), summed in fp32. x_j is the
+        group's input x, or with prev (every layer's input on an earlier frame, as a sequential call with record=[]
+        collects them) x + (prev[j] - prev[first layer of the group]): on an unchanged frame that is the sequential
+        model."""
         W, p = self.w, "vision_tower.vision_model.embeddings."
         x = pixels_u8.permute(0, 3, 1, 2).to(self.dtype) / 255.0 * 2.0 - 1.0
         x = F.conv2d(x, W[p + "patch_embedding.weight"], W[p + "patch_embedding.bias"], stride=14)
@@ -142,13 +171,36 @@ class Pi05Torch:
         d = x.shape[-1]
         if pool_at is not None and not 0 <= pool_at < self.VL:
             raise ValueError(f"pool_at={pool_at} is not a SigLIP layer index (0..{self.VL - 1})")
-        for i in range(self.VL):
+        if par is not None and (drop or pool_at is not None):
+            raise ValueError("par runs every layer on the full patch grid: not with drop or pool_at")
+        if prev is not None and (par is None or len(prev) != self.VL):
+            raise ValueError(f"prev needs par and one input per SigLIP layer ({self.VL})")
+
+        def layer(i: int, x: torch.Tensor) -> torch.Tensor:
+            if checkpoint and torch.is_grad_enabled():
+                return torch.utils.checkpoint.checkpoint(self._vision_layer, i, x, use_reentrant=False)
+            return self._vision_layer(i, x)
+
+        for group in vit_layer_groups(self.VL, par):
+            i = group[0]
+            if i in drop:
+                continue
             if i == pool_at:
                 x = pool2x2(x)
-            if checkpoint and torch.is_grad_enabled():
-                x = torch.utils.checkpoint.checkpoint(self._vision_layer, i, x, use_reentrant=False)
-            else:
-                x = self._vision_layer(i, x)
+            if record is not None:
+                if par is not None:
+                    raise ValueError("record collects the sequential model's layer inputs: not with par")
+                record.append(x)
+            if len(group) == 1:
+                x = layer(i, x)
+                continue
+            total = x.float()
+            for j in group:
+                xj = x
+                if prev is not None and j != i:
+                    xj = (x.float() + (prev[j].float() - prev[i].float())).to(x.dtype)
+                total = total + (layer(j, xj).float() - xj.float())
+            x = total.to(x.dtype)
         p = "vision_tower.vision_model.post_layernorm."
         x = F.layer_norm(x, (d,), W[p + "weight"], W[p + "bias"], 1e-6)
         return self.lin(x, "multi_modal_projector", True)
@@ -193,13 +245,17 @@ class Pi05Torch:
 
     def prefix(self, h: torch.Tensor, pos: torch.Tensor, valid: torch.Tensor, bias: torch.Tensor | None = None,
                skip: int = 0, checkpoint: bool = False,
-               freeze: tuple[int, int] | None = None) -> list[tuple[torch.Tensor, torch.Tensor]]:
+               freeze: tuple[int, int] | None = None, kv_only: frozenset[int] = frozenset(),
+               record: dict[int, torch.Tensor] | None = None) -> list[tuple[torch.Tensor, torch.Tensor]]:
         """Bidirectional Gemma over [B, P, 2048] rows. pos [B, P] RoPE positions, valid [B, P] bool, bias [B, P]
         optional additive key logit bias (e.g. log token sizes). skip: depth=skip:N of pi05_vllm/lossy.py (the N layers
         before the last one only project K/V, from the residual stream the last full layer leaves). checkpoint:
         recompute each full layer in the backward pass (saves activation memory when training through the prefix).
         freeze: (R, L), lever freeze=img:L of pi05_vllm/lossy.py with R image rows first (pack_prefix, assemble): from
-        layer L on, rows [0, R) only project K/V, from the residual stream layer L-1 left them."""
+        layer L on, rows [0, R) only project K/V, from the residual stream layer L-1 left them.
+        kv_only: any layers that, as skip's, only project K/V (the residual stream passes them unchanged), so the action
+        expert keeps every layer's K/V at a fraction of a layer's cost.
+        record: a dict whose keys are layer indices; filled with those layers' inputs h (pi05_train/bridge.py)."""
         W = self.w
         mask = torch.where(valid, 0.0, NEG).to(h.dtype)[:, None, None, :]  # [B, 1, 1, P]
         if bias is not None:
@@ -207,8 +263,10 @@ class Pi05Torch:
         kv_from = self.L - 1 - skip
         kv = []
         for i in range(self.L):
+            if record is not None and i in record:
+                record[i] = h
             x = rms_norm(h, W[f"prefix_lm.layers.{i}.input_layernorm.weight"])
-            full = i < kv_from
+            full = i < kv_from and i not in kv_only
             if freeze is not None and full and i >= freeze[1]:
                 if checkpoint and torch.is_grad_enabled():
                     k, v, h = torch.utils.checkpoint.checkpoint(self._prefix_layer_frozen, i, h, x, pos, mask,
@@ -231,10 +289,11 @@ class Pi05Torch:
         return F.silu(self.lin(c, "expert.time_mlp_out", True))
 
     def velocity(self, kv, valid: torch.Tensor, pos0: torch.Tensor, x: torch.Tensor, t: torch.Tensor,
-                 bias: torch.Tensor | None = None, return_hidden: bool = False):
+                 bias: torch.Tensor | None = None, return_hidden: bool = False, cond: torch.Tensor | None = None):
         """One expert pass. kv: prefix() output for B frames; valid [B, P]; pos0 [B]: RoPE position of the first
         action row (= number of valid prefix rows for a compact prefix); x [B, S, H, A]; t [B, S]. Returns v
-        [B, S, H, A] (and the final pre-projection hidden state [B, S, H, width] if return_hidden)."""
+        [B, S, H, A] (and the final pre-projection hidden state [B, S, H, width] if return_hidden). cond [B, width]: added
+        to every action row's input embedding (pi05_train/bridge.py)."""
         W = self.w
         b, s, hz, a = x.shape
         m = b * s
@@ -251,6 +310,8 @@ class Pi05Torch:
             return self.lin(c, name + ".dense", True)[:, None].chunk(3, dim=-1)  # 3 x [M, 1, width]
 
         h = self.lin(x.reshape(m, hz, a).to(self.dtype), "expert.action_in_proj", True)
+        if cond is not None:
+            h = h + cond.to(h.dtype).repeat_interleave(s, dim=0)[:, None]
         for i in range(self.L):
             p = f"expert.layers.{i}."
             scale, shift, gate = mod(p + "input_layernorm")

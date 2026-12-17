@@ -28,9 +28,15 @@ venv/
 /data/
 /checkpoints/
 
-# Generated run outputs; keep the project reports
+# Generated run outputs; keep the project reports and the small tables the code reads at run time
+# (kernel tile tables, and the derivative lane's size scale)
 /results/*
 !/results/*.md
+!/results/tuned_*.json
+!/results/derivative_size_sd.json
+
+# Machine-specific LIBERO config (absolute paths), written by scripts/setup_envs.sh libero
+/envs/libero/config/
 
 # Cloned dependencies and their local build/cache files
 /third_party/openpi/

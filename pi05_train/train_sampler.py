@@ -19,6 +19,10 @@ frames are the cache's. Several training directories: comma-separated --train an
 order. A head for a distilled checkpoint (pi05_train/train_distill.py --export): --model that checkpoint,
 --cache-model the original the caches were built with; the targets stay the original's samples, while the eval's
 reference is --model's own euler10 (R1 compares with the original).
+--weights NAME and --skip N (2026-12-17, strict 5 ms plan stage 2): the student's prefix and expert run under a
+quantisation artifact's deployed numerics (pi05_train/fakequant.py: its dequantised weights and activation
+quantisation) and the lever depth=skip:N, as the fast lane runs them; the targets come from the cache (the original
+model) and the eval's teacher runs on the original weights at full depth.
 Writes <out>/head.pt (state dict, head config, grid, noise scale, args) and <out>/log.jsonl.
 """
 
@@ -89,7 +93,8 @@ def loss_fn(pred, target, robot: int, w_first: int = 8):
 
 
 @torch.no_grad()
-def evaluate(model, frames, head, grid, robot: int, samples: int = 16, batch: int = 16) -> dict:
+def evaluate(model, frames, head, grid, robot: int, samples: int = 16, batch: int = 16, skip: int = 0) -> dict:
+    from pi05_train import fakequant
     from pi05_vllm.sampler import get_schedule  # noqa: F401  (C4's grid by name)
 
     stats = {k: {"mse": [], "mean_s": [], "mean_t": [], "var_s": [], "var_t": []} for k in ("head", "plain", "c4")}
@@ -97,10 +102,17 @@ def evaluate(model, frames, head, grid, robot: int, samples: int = 16, batch: in
     for i in range(0, len(frames), batch):
         items = [frames[j] for j in range(i, min(i + batch, len(frames)))]
         imgs, ids, _ = collate(items)
-        h, pos, valid, pos0 = pack_prefix(model, imgs.to(model.device), ids)
-        kv = model.prefix(h, pos, valid)
-        eps = torch.randn(len(items), samples, model.horizon, model.action_dim, device=model.device, generator=gen)
-        target = model.sample(kv, valid, pos0, eps, "euler10")
+        imgs = imgs.to(model.device)
+        deployed = getattr(model, "_fq", None) is not None
+        with fakequant.reference(model):  # the teacher: original weights, full depth
+            h, pos, valid, pos0 = pack_prefix(model, imgs, ids)
+            kv = kv_ref = model.prefix(h, pos, valid)
+            eps = torch.randn(len(items), samples, model.horizon, model.action_dim, device=model.device, generator=gen)
+            target = model.sample(kv_ref, valid, pos0, eps, "euler10")
+        if deployed:
+            h, pos, valid, pos0 = pack_prefix(model, imgs, ids)
+        if deployed or skip:
+            kv = model.prefix(h, pos, valid, skip=skip)
         outs = {"head": student(model, kv, valid, pos0, eps, grid, head, False),
                 "plain": student(model, kv, valid, pos0, eps, grid, None, False),
                 "c4": model.sample(kv, valid, pos0, eps, "warp4s070", noise_scale=1.03)}
@@ -151,6 +163,8 @@ def main() -> None:
     p.add_argument("--teacher-cache", default=None, help="teacher targets from pi05_train/teacher_cache.py "
                    "(comma-separated, one per --train directory)")
     p.add_argument("--cache-model", default=None, help="checkpoint the caches were built with (default --model)")
+    p.add_argument("--weights", default=None, help="deployed numerics: a quantisation artifact (e.g. q1v)")
+    p.add_argument("--skip", type=int, default=0, help="the student's prefix at depth=skip:N")
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
@@ -168,6 +182,13 @@ def main() -> None:
     t0 = time.time()
     model = Pi05Torch(args.model, device=args.device, dtype=getattr(torch, args.dtype))
     robot = int(model.cfg.get("robot_action_dim", 8))
+    numerics = None
+    if (args.weights or args.skip) and not args.teacher_cache:
+        raise SystemExit("--weights / --skip need --teacher-cache: the targets must come from the original model")
+    if args.weights:
+        from pi05_train import fakequant
+
+        numerics = fakequant.install(model, args.weights)
     train = TrainSet([d for d in args.train.split(",") if d], args.model)
     cache = None
     if args.teacher_cache:
@@ -181,7 +202,7 @@ def main() -> None:
     dev = [dev_all[i] for i in range(len(dev_all))]
     emit({"event": "start", "train_frames": len(train), "dev_frames": len(dev), "load_s": round(time.time() - t0, 1),
           "teacher_cache": None if cache is None else {"frames": len(train), "samples": cache.samples},
-          "args": vars(args)})
+          "numerics": numerics, "args": vars(args)})
     loader = torch.utils.data.DataLoader(train, batch_size=args.batch, shuffle=True, num_workers=args.workers,
                                          collate_fn=collate, drop_last=True, persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers > 0 else None)
@@ -204,7 +225,7 @@ def main() -> None:
 
     def run_eval(step):
         head.eval()
-        r = evaluate(model, dev, head, grid, robot)
+        r = evaluate(model, dev, head, grid, robot, skip=args.skip)
         head.train()
         emit({"event": "eval", "step": step, "grid": grid.describe(), **{k: v for k, v in r.items()}})
 
@@ -219,7 +240,7 @@ def main() -> None:
         for imgs, ids, metas in loader:
             with torch.no_grad():
                 h, pos, valid, pos0 = pack_prefix(model, imgs.to(model.device, non_blocking=True), ids)
-                kv = model.prefix(h, pos, valid)
+                kv = model.prefix(h, pos, valid, skip=args.skip)
                 if cache is None:
                     eps = torch.randn(len(ids), args.samples, model.horizon, model.action_dim, device=model.device)
                     target = model.sample(kv, valid, pos0, eps, "euler10")

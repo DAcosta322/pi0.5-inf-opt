@@ -43,6 +43,8 @@ TUNED_VIT: dict[tuple[int, int, bool], VitGemmConfig] = {
     (1152, 4304, False): VitGemmConfig(64, 64, 64, 8, 4, 4),  # fc2 bf16
     (4304, 1152, True): VitGemmConfig(128, 128, 128, 8, 8, 3),  # fc1 fp8: 136 CTAs
     (1152, 4304, True): VitGemmConfig(64, 64, 128, 8, 4, 4),  # fc2 fp8: 144 CTAs
+    (4352, 1152, True): VitGemmConfig(128, 128, 128, 8, 8, 3),  # fc1 fp8, N padded to 4352 (PI05_VIT_FC2_PAD)
+    (1152, 4352, True): VitGemmConfig(64, 64, 128, 8, 4, 5),  # fc2 fp8, K padded: 15.4 us against 21.0 (job a16)
     (2048, 1152, False): VitGemmConfig(64, 128, 64, 8, 4, 4),  # projector
     # Gemma prefix, ~576 rows (fast lane, PI05_PREFIX_TRITON / PI05_PREFIX_TRITON_FP8)
     (2560, 2048, False): VitGemmConfig(128, 128, 64, 8, 8, 3),  # qkv
@@ -50,6 +52,11 @@ TUNED_VIT: dict[tuple[int, int, bool], VitGemmConfig] = {
     (32768, 2048, True): VitGemmConfig(128, 256, 64, 8, 8, 3),  # gate_up fp8
     (2048, 16384, True): VitGemmConfig(128, 128, 128, 8, 8, 3),  # down fp8
 }
+
+
+# PI05_VIT_FC2_PAD: SigLIP's fc1 N / fc2 K zero-padded 4304 -> 4352 (34 blocks of 128, no masked K tail). Bit-exact;
+# fc2 15.4 us against 21.0 at 512 rows (job a16, bench/a16_probe.py), where split-K (vit_gemm split=2) reached 16.3.
+FC2_PAD = 4352
 
 
 # kernels=group: the producer's tile width is the group (TUNED_VIT_GROUP keys (N, K, "out"|"in"); defaults below).
@@ -129,14 +136,32 @@ def _vit_gemm_kernel(
     stride_qs=0,
     A_GROUP: tl.constexpr = 0,
     stride_as=0,
+    LAYERS: tl.constexpr = False,
+    stride_gr=0,
+    SPLIT: tl.constexpr = 1,
+    part_ptr=None,
 ):
     """c[M, N] = epilogue(a[M, K] @ w[N, K]^T); a, w bf16, or E4M3 codes with per-row scales as_ptr [M], ws_ptr [N].
     res_ptr may alias c_ptr (in-place residual: each element is read and written by the same program).
     QUANT_OUT (kernels=group): the bf16 result is stored as E4M3 codes with one scale per row and BLOCK_N columns at
     qs_ptr [M, cdiv(N, BLOCK_N)], each from the group's bf16 values exactly as _fp8_token_store does for a whole row.
     A_GROUP > 0: a's scales are per row and A_GROUP columns of K, as_ptr [M, cdiv(K, A_GROUP)] (A_GROUP a multiple of
-    BLOCK_K): each K block's product is scaled by its group's scale before it is added."""
+    BLOCK_K): each K block's product is scaled by its group's scale before it is added.
+    LAYERS (vitpar): program_id(1) is a layer g of a side-by-side group: a and c hold M rows per layer, w, bias and ws
+    one matrix or row per layer (contiguous), res M rows per layer (stride_gr elements apart; 0: shared).
+    SPLIT > 1 (vit_gemm split): program_id(1) is a piece s of K (K here is one piece's length, a multiple of BLOCK_K); the raw
+    fp32 sums go to part_ptr [SPLIT, M, N] and _vit_split_epilogue_kernel adds them in order and applies the epilogue."""
     pid = tl.program_id(0)
+    if LAYERS:
+        g = tl.program_id(1).to(tl.int64)
+        a_ptr += g * M * stride_am
+        w_ptr += g * N * stride_wn
+        c_ptr += g * M * stride_cm
+        bias_ptr += g * N
+        res_ptr += g * stride_gr
+        if FP8:
+            as_ptr += g * M
+            ws_ptr += g * N
     num_pid_m = tl.cdiv(M, BLOCK_M)
     num_pid_n = tl.cdiv(N, BLOCK_N)
     num_in_group = GROUP_M * num_pid_n
@@ -153,6 +178,10 @@ def _vit_gemm_kernel(
     rows_w = tl.where(offs_n < N, offs_n, 0).to(tl.int64)
     a_ptrs = a_ptr + rows_a[:, None] * stride_am + offs_k[None, :]
     w_ptrs = w_ptr + rows_w[:, None] * stride_wn + offs_k[None, :]
+    if SPLIT > 1:
+        piece = tl.program_id(1).to(tl.int64)
+        a_ptrs += piece * K
+        w_ptrs += piece * K
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     for kk in range(0, tl.cdiv(K, BLOCK_K)):
         if EVEN_K:
@@ -171,41 +200,77 @@ def _vit_gemm_kernel(
         w_ptrs += BLOCK_K
     m_mask = offs_m < M
     n_mask = offs_n < N
-    if FP8:
-        w_s = tl.load(ws_ptr + offs_n, mask=n_mask, other=0.0)
-        if A_GROUP > 0:
-            acc = w_s[None, :] * acc
-        else:
-            a_s = tl.load(as_ptr + offs_m, mask=m_mask, other=0.0)
-            acc = a_s[:, None] * (w_s[None, :] * acc)
-    if HAS_BIAS:
-        acc += tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)[None, :]
-    y = acc.to(tl.bfloat16)
-    if ACT == 1:
-        y = _gelu_tanh_torch(y.to(tl.float32)).to(tl.bfloat16)
-    mask = m_mask[:, None] & n_mask[None, :]
-    offs_c = offs_m.to(tl.int64)[:, None] * stride_cm + offs_n[None, :]
-    if HAS_RES:
-        r = tl.load(res_ptr + offs_c, mask=mask, other=0.0)
-        y = (y.to(tl.float32) + r.to(tl.float32)).to(tl.bfloat16)
-    if QUANT_OUT:  # _fp8_token_store over this tile's columns of each row
-        yf = y.to(tl.float32)
-        amax = tl.max(tl.where(mask, tl.abs(yf), 0.0), axis=1)
-        sc = tl.maximum(tl.math.div_rn(amax, 448.0), 4.359654017857143e-06)  # MIN_SCALE
-        q = tl.minimum(tl.maximum(tl.math.div_rn(yf, sc[:, None]), -448.0), 448.0)
-        tl.store(c_ptr + offs_c, q.to(tl.float8e4nv), mask=mask)
-        tl.store(qs_ptr + offs_m.to(tl.int64) * stride_qs + pid_n, sc, mask=m_mask)
+    if SPLIT > 1:
+        offs_p = piece * M * N + offs_m.to(tl.int64)[:, None] * N + offs_n[None, :]
+        tl.store(part_ptr + offs_p, acc, mask=m_mask[:, None] & n_mask[None, :])
     else:
-        tl.store(c_ptr + offs_c, y, mask=mask)
+        if FP8:
+            w_s = tl.load(ws_ptr + offs_n, mask=n_mask, other=0.0)
+            if A_GROUP > 0:
+                acc = w_s[None, :] * acc
+            else:
+                a_s = tl.load(as_ptr + offs_m, mask=m_mask, other=0.0)
+                acc = a_s[:, None] * (w_s[None, :] * acc)
+        if HAS_BIAS:
+            acc += tl.load(bias_ptr + offs_n, mask=n_mask, other=0.0).to(tl.float32)[None, :]
+        y = acc.to(tl.bfloat16)
+        if ACT == 1:
+            y = _gelu_tanh_torch(y.to(tl.float32)).to(tl.bfloat16)
+        mask = m_mask[:, None] & n_mask[None, :]
+        offs_c = offs_m.to(tl.int64)[:, None] * stride_cm + offs_n[None, :]
+        if HAS_RES:
+            r = tl.load(res_ptr + offs_c, mask=mask, other=0.0)
+            y = (y.to(tl.float32) + r.to(tl.float32)).to(tl.bfloat16)
+        if QUANT_OUT:  # _fp8_token_store over this tile's columns of each row
+            yf = y.to(tl.float32)
+            amax = tl.max(tl.where(mask, tl.abs(yf), 0.0), axis=1)
+            sc = tl.maximum(tl.math.div_rn(amax, 448.0), 4.359654017857143e-06)  # MIN_SCALE
+            q = tl.minimum(tl.maximum(tl.math.div_rn(yf, sc[:, None]), -448.0), 448.0)
+            tl.store(c_ptr + offs_c, q.to(tl.float8e4nv), mask=mask)
+            tl.store(qs_ptr + offs_m.to(tl.int64) * stride_qs + pid_n, sc, mask=m_mask)
+        else:
+            tl.store(c_ptr + offs_c, y, mask=mask)
 
 
 @triton.jit
-def _layer_norm_kernel(x_ptr, w_ptr, b_ptr, out_ptr, q_ptr, s_ptr, N, eps, BLOCK: tl.constexpr, QUANT: tl.constexpr):
-    """One row: y = bf16((x - mean) * rstd * w + b) in fp32; QUANT: E4M3 codes and the per-token scale of y instead."""
+def _vit_split_epilogue_kernel(p_ptr, c_ptr, bias_ptr, res_ptr, as_ptr, ws_ptr, M, N, BLOCK: tl.constexpr,
+                               SPLIT: tl.constexpr, HAS_BIAS: tl.constexpr, HAS_RES: tl.constexpr):
+    """One row of a split-K fp8 vit_gemm: acc = p[0] + p[1] + ... (fp32, in order), then _vit_gemm_kernel's epilogue:
+    bf16(a_scale * (w_scale * acc) + bias), then bf16(y + residual). res_ptr may alias c_ptr."""
     row = tl.program_id(0).to(tl.int64)
     cols = tl.arange(0, BLOCK)
     mask = cols < N
-    x = tl.load(x_ptr + row * N + cols, mask=mask, other=0.0).to(tl.float32)
+    acc = tl.load(p_ptr + row * N + cols, mask=mask, other=0.0)
+    for s in tl.static_range(1, SPLIT):
+        acc += tl.load(p_ptr + (s * M + row) * N + cols, mask=mask, other=0.0)
+    w_s = tl.load(ws_ptr + cols, mask=mask, other=0.0)
+    acc = tl.load(as_ptr + row) * (w_s * acc)
+    if HAS_BIAS:
+        acc += tl.load(bias_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+    y = acc.to(tl.bfloat16)
+    if HAS_RES:
+        r = tl.load(res_ptr + row * N + cols, mask=mask, other=0.0)
+        y = (y.to(tl.float32) + r.to(tl.float32)).to(tl.bfloat16)
+    tl.store(c_ptr + row * N + cols, y, mask=mask)
+
+
+@triton.jit
+def _layer_norm_kernel(x_ptr, w_ptr, b_ptr, out_ptr, q_ptr, s_ptr, N, eps, BLOCK: tl.constexpr, QUANT: tl.constexpr,
+                       LAYERS: tl.constexpr = False, M=0, rows_gx=0):
+    """One row: y = bf16((x - mean) * rstd * w + b) in fp32; QUANT: E4M3 codes and the per-token scale of y instead.
+    LAYERS (vitpar): program_id(1) is a layer g with its own w and b row; M output rows per layer, and input rows
+    rows_gx apart per layer (0: every layer reads the same rows)."""
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < N
+    src = row
+    if LAYERS:
+        g = tl.program_id(1).to(tl.int64)
+        src = row + g * rows_gx
+        row = row + g * M
+        w_ptr += g * N
+        b_ptr += g * N
+    x = tl.load(x_ptr + src * N + cols, mask=mask, other=0.0).to(tl.float32)
     mean = tl.sum(x, axis=0) / N
     d = tl.where(mask, x - mean, 0.0)
     var = tl.sum(d * d, axis=0) / N
@@ -303,12 +368,14 @@ def vit_attention(qkv: torch.Tensor, n_img: int, seq: int, heads: int, hd: int, 
 def vit_gemm(a: torch.Tensor, w: torch.Tensor, *, bias: torch.Tensor | None = None, a_scale: torch.Tensor | None = None,
              w_scale: torch.Tensor | None = None, gelu: bool = False, residual: torch.Tensor | None = None,
              out: torch.Tensor | None = None, cfg: VitGemmConfig | None = None, quant_out: int = 0,
-             a_group: int = 0):
+             a_group: int = 0, split: int = 1):
     """a [M, K] @ w[N, K]^T -> bf16 [M, N]. fp8: a and w are E4M3 codes with fp32 scales a_scale [M], w_scale [N].
     residual: added after the linear's rounding (out may be the residual itself: in place).
     quant_out=G (kernels=group): returns (E4M3 codes [M, N], fp32 scales [M, cdiv(N, G)]), one scale per row and G
     columns (the tile width: cfg.block_n must be G). a_group=G: a_scale is [M, cdiv(K, G)], one scale per row and G
-    columns of K (G a multiple of cfg.block_k), as quant_out of the producing GEMM writes them."""
+    columns of K (G a multiple of cfg.block_k), as quant_out of the producing GEMM writes them.
+    split=S > 1 (fp8 per-token only, no GELU): K in S pieces, each its own CTA, whose fp32 sums a second kernel adds in a
+    fixed order before the epilogue (K must be a multiple of S * cfg.block_k; pad K with zero columns otherwise)."""
     m, k = a.shape
     n = w.shape[0]
     fp8 = a.dtype == torch.float8_e4m3fn
@@ -329,6 +396,21 @@ def vit_gemm(a: torch.Tensor, w: torch.Tensor, *, bias: torch.Tensor | None = No
         out = torch.empty(m, n, dtype=torch.bfloat16, device=a.device)
     if residual is not None:
         assert residual.shape == out.shape and residual.stride() == out.stride()
+    if split > 1:
+        assert fp8 and not (gelu or quant_out or a_group) and k % (split * cfg.block_k) == 0, (k, split, cfg)
+        assert a_scale.shape == (m,) and w_scale.shape == (n,), (a_scale.shape, w_scale.shape)
+        part = torch.empty(split, m, n, dtype=torch.float32, device=a.device)
+        _vit_gemm_kernel[(triton.cdiv(m, cfg.block_m) * triton.cdiv(n, cfg.block_n), split)](
+            a, w, part, out, out, a_scale, w_scale, m, n, k // split, a.stride(0), w.stride(0), n,
+            BLOCK_M=cfg.block_m, BLOCK_N=cfg.block_n, BLOCK_K=cfg.block_k, GROUP_M=cfg.group_m, FP8=True,
+            HAS_BIAS=False, ACT=0, HAS_RES=False, EVEN_K=True, SPLIT=split, part_ptr=part,
+            num_warps=cfg.num_warps, num_stages=cfg.num_stages)
+        assert out.is_contiguous()
+        _vit_split_epilogue_kernel[(m,)](
+            part, out, bias if bias is not None else out, residual if residual is not None else out, a_scale, w_scale,
+            m, n, BLOCK=triton.next_power_of_2(n), SPLIT=split, HAS_BIAS=bias is not None,
+            HAS_RES=residual is not None, num_warps=4)
+        return out
     grid = (triton.cdiv(m, cfg.block_m) * triton.cdiv(n, cfg.block_n),)
     _vit_gemm_kernel[grid](
         a,
@@ -381,6 +463,111 @@ def layer_norm(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, eps: f
     return out
 
 
+# ---------------------------------------------------------------- side-by-side layers (lever vitpar=A:K)
+
+
+@triton.jit
+def _par_sum_kernel(x_ptr, xs_ptr, ys_ptr, M, N, BLOCK: tl.constexpr, G: tl.constexpr, SHARED: tl.constexpr):
+    """One row: x = bf16(x + sum_g (y_g - x_g)) in fp32, in place; x_g is x itself (SHARED) or the layer's own input."""
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < N
+    x = tl.load(x_ptr + row * N + cols, mask=mask, other=0.0).to(tl.float32)
+    acc = x
+    for g in tl.static_range(0, G):
+        y = tl.load(ys_ptr + (g * M + row) * N + cols, mask=mask, other=0.0).to(tl.float32)
+        if SHARED:
+            acc += y - x
+        else:
+            acc += y - tl.load(xs_ptr + (g * M + row) * N + cols, mask=mask, other=0.0).to(tl.float32)
+    tl.store(x_ptr + row * N + cols, acc.to(tl.bfloat16), mask=mask)
+
+
+@triton.jit
+def _par_inputs_kernel(x_ptr, p_ptr, out_ptr, M, N, BLOCK: tl.constexpr):
+    """Layer g's input of a side-by-side group from an earlier frame's layer inputs p [G, M, N]: bf16(x + (p_g - p_0))."""
+    row = tl.program_id(0).to(tl.int64)
+    g = tl.program_id(1).to(tl.int64)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < N
+    x = tl.load(x_ptr + row * N + cols, mask=mask, other=0.0).to(tl.float32)
+    p0 = tl.load(p_ptr + row * N + cols, mask=mask, other=0.0).to(tl.float32)
+    pg = tl.load(p_ptr + (g * M + row) * N + cols, mask=mask, other=0.0).to(tl.float32)
+    tl.store(out_ptr + (g * M + row) * N + cols, (x + (pg - p0)).to(tl.bfloat16), mask=mask)
+
+
+# Tiles for a group of G layers by (N, K, fp8, G); the single-layer tile otherwise (PI05_TUNED_VIT "par" loads winners).
+TUNED_VIT_PAR: dict[tuple[int, int, bool, int], VitGemmConfig] = {}
+
+
+def vit_gemm_par(a: torch.Tensor, w: torch.Tensor, *, bias: torch.Tensor | None = None,
+                 a_scale: torch.Tensor | None = None, w_scale: torch.Tensor | None = None, gelu: bool = False,
+                 residual: torch.Tensor | None = None, cfg: VitGemmConfig | None = None) -> torch.Tensor:
+    """G layers' vit_gemm in one kernel: a [G * M, K] @ w [G, N, K]^T per layer -> bf16 [G * M, N]. bias, w_scale [G, N],
+    a_scale [G * M]; residual [G * M, N], or [M, N] added to every layer's rows. Same epilogues and rounding as vit_gemm."""
+    g, n, k = w.shape
+    m = a.shape[0] // g
+    fp8 = a.dtype == torch.float8_e4m3fn
+    assert a.shape == (g * m, k) and a.is_contiguous() and w.is_contiguous() and w.dtype == a.dtype
+    assert bias is None or (bias.shape == (g, n) and bias.is_contiguous())
+    if fp8:
+        assert a_scale.shape == (g * m,) and w_scale.shape == (g, n) and w_scale.is_contiguous()
+        assert a_scale.dtype == torch.float32 and w_scale.dtype == torch.float32
+    out = torch.empty(g * m, n, dtype=torch.bfloat16, device=a.device)
+    stride_gr = 0
+    if residual is not None:
+        assert residual.shape in ((g * m, n), (m, n)) and residual.is_contiguous(), residual.shape
+        stride_gr = m * n if residual.shape[0] == g * m and g > 1 else 0
+    cfg = cfg or TUNED_VIT_PAR.get((n, k, fp8, g)) or vit_config(n, k, fp8)
+    _vit_gemm_kernel[(triton.cdiv(m, cfg.block_m) * triton.cdiv(n, cfg.block_n), g)](
+        a, w, out, bias if bias is not None else out, residual if residual is not None else out,
+        a_scale if fp8 else out, w_scale if fp8 else out, m, n, k, k, k, n, BLOCK_M=cfg.block_m, BLOCK_N=cfg.block_n,
+        BLOCK_K=cfg.block_k, GROUP_M=cfg.group_m, FP8=fp8, HAS_BIAS=bias is not None, ACT=1 if gelu else 0,
+        HAS_RES=residual is not None, EVEN_K=k % cfg.block_k == 0, LAYERS=True, stride_gr=stride_gr,
+        num_warps=cfg.num_warps, num_stages=cfg.num_stages)
+    return out
+
+
+def layer_norm_par(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, eps: float, *, m: int, quant: bool = False):
+    """G layers' layer_norm in one kernel: x [m, N] (read by every layer) or [G * m, N], weight and bias [G, N] -> bf16
+    [G * m, N], or (E4M3 codes [G * m, N], fp32 scales [G * m]) with quant."""
+    g, n = weight.shape
+    assert x.is_contiguous() and weight.is_contiguous() and bias.is_contiguous()
+    assert bias.shape == (g, n) and x.shape in ((m, n), (g * m, n)), (x.shape, m, g)
+    kw = dict(BLOCK=triton.next_power_of_2(n), QUANT=quant, LAYERS=True, M=m, rows_gx=0 if x.shape[0] == m else m,
+              num_warps=4 if n <= 2048 else 8)
+    if quant:
+        q = torch.empty(g * m, n, dtype=torch.float8_e4m3fn, device=x.device)
+        s = torch.empty(g * m, dtype=torch.float32, device=x.device)
+        _layer_norm_kernel[(m, g)](x, weight, bias, x, q, s, n, eps, **kw)
+        return q, s
+    out = torch.empty(g * m, n, dtype=x.dtype, device=x.device)
+    _layer_norm_kernel[(m, g)](x, weight, bias, out, x, x, n, eps, **kw)
+    return out
+
+
+def par_sum_(x: torch.Tensor, ys: torch.Tensor, xs: torch.Tensor | None = None) -> torch.Tensor:
+    """x [M, N] <- bf16(x + sum_g (ys_g - xs_g)), in place; ys [G * M, N] the layers' outputs, xs their inputs (None: x)."""
+    m, n = x.shape
+    g = ys.shape[0] // m
+    assert ys.shape == (g * m, n) and (xs is None or xs.shape == ys.shape)
+    assert x.is_contiguous() and ys.is_contiguous() and (xs is None or xs.is_contiguous())
+    _par_sum_kernel[(m,)](x, ys if xs is None else xs, ys, m, n, BLOCK=triton.next_power_of_2(n), G=g, SHARED=xs is None,
+                          num_warps=4)
+    return x
+
+
+def par_inputs(x: torch.Tensor, prev: torch.Tensor) -> torch.Tensor:
+    """The inputs [G * M, N] of a side-by-side group's layers: x [M, N] plus how much each layer's input differed from
+    the group's on an earlier frame (prev [G * M, N])."""
+    m, n = x.shape
+    g = prev.shape[0] // m
+    assert prev.shape == (g * m, n) and x.is_contiguous() and prev.is_contiguous()
+    out = torch.empty_like(prev)
+    _par_inputs_kernel[(m, g)](x, prev, out, m, n, BLOCK=triton.next_power_of_2(n), num_warps=4)
+    return out
+
+
 def token_quant(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """bf16 [M, N] -> (E4M3 codes [M, N], fp32 per-token scales [M])."""
     m, n = x.shape
@@ -405,5 +592,8 @@ def load_tuned_vit(path: str) -> None:
     for key, cfg in t.get("group", {}).items():
         n, k, mode = key.split(",")
         TUNED_VIT_GROUP[(int(n), int(k), mode)] = VitGemmConfig(*cfg)
+    for key, cfg in t.get("par", {}).items():
+        n, k, fp8, g = (int(v) for v in key.split(","))
+        TUNED_VIT_PAR[(n, k, bool(fp8), g)] = VitGemmConfig(*cfg)
     if t.get("attn"):
         TUNED_VIT_ATTN = VitAttnConfig(*t["attn"])

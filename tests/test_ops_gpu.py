@@ -694,14 +694,14 @@ def _fp8_rows(x: torch.Tensor):
 
 @pytest.mark.parametrize("shape", [(3456, 1152), (1152, 1152), (4304, 1152), (1152, 4304), (2048, 1152)])
 @pytest.mark.parametrize("fp8", [False, True])
-def test_vit_gemm_matches_reference(shape, fp8):
+@pytest.mark.parametrize("m", [512, 320])
+def test_vit_gemm_matches_reference(shape, fp8, m):
     """ops/vit_kernels GEMM with bias, GELU and in-place residual epilogues against float64 on the same operands, at
-    the default tile and at the first and last sweep candidates."""
+    the default tile and at the first and last sweep candidates; m = 320: two letterbox images of 160 patches."""
     from pi05_vllm.ops.vit_kernels import vit_config, vit_configs, vit_gemm
 
     n, k = shape
     torch.manual_seed(n + k)
-    m = 512
     x = torch.randn(m, k, device=DEV).to(torch.bfloat16)
     w = (torch.randn(n, k, device=DEV) * k**-0.5).to(torch.bfloat16)
     bias = (torch.randn(n, device=DEV) * 0.1).to(torch.bfloat16)
@@ -798,3 +798,89 @@ def test_skinny_splitk_rope_bitexact(wfmt):
                     g.replay()
                     torch.cuda.synchronize()
                     assert torch.equal(q_g, q_ref) and torch.equal(st[p : p + m], ref_stash[0, p : p + m]), cfg
+
+
+@pytest.mark.parametrize("g", [2, 3])
+@pytest.mark.parametrize("shape,kw", [((3456, 1152), {}), ((1152, 1152), {"res": "shared"}), ((1152, 1152), {"res": "own"}),
+                                      ((4304, 1152), {"gelu": True}), ((1152, 4304), {"res": "own"})])
+@pytest.mark.parametrize("fp8", [False, True])
+def test_vit_gemm_par_is_the_layers_one_by_one(g, shape, kw, fp8):
+    """ops/vit_kernels.vit_gemm_par (lever vitpar) gives bit for bit what vit_gemm gives for each layer alone."""
+    from pi05_vllm.ops.vit_kernels import vit_gemm, vit_gemm_par
+
+    n, k = shape
+    m = 512
+    torch.manual_seed(n + k + g)
+    x = torch.randn(g * m, k, device=DEV).to(torch.bfloat16)
+    w = (torch.randn(g, n, k, device=DEV) * k**-0.5).to(torch.bfloat16)
+    bias = (torch.randn(g, n, device=DEV) * 0.1).to(torch.bfloat16)
+    res = {None: None, "shared": torch.randn(m, n, device=DEV).to(torch.bfloat16),
+           "own": torch.randn(g * m, n, device=DEV).to(torch.bfloat16)}[kw.get("res")]
+    a, a_s, ws = x, None, None
+    if fp8:
+        a, a_s = _fp8_rows(x)
+        a_s = a_s.view(-1)
+        pairs = [_fp8_rows(w[i]) for i in range(g)]
+        w, ws = torch.stack([p[0] for p in pairs]), torch.stack([p[1].view(-1) for p in pairs])
+    got = vit_gemm_par(a, w, bias=bias, a_scale=a_s, w_scale=ws, gelu=kw.get("gelu", False), residual=res)
+    for i in range(g):
+        s = slice(i * m, (i + 1) * m)
+        r = None if res is None else res if kw["res"] == "shared" else res[s]
+        want = vit_gemm(a[s], w[i], bias=bias[i], a_scale=None if a_s is None else a_s[s],
+                        w_scale=None if ws is None else ws[i], gelu=kw.get("gelu", False), residual=r)
+        assert torch.equal(got[s], want), i
+
+
+def test_vit_par_small_kernels():
+    """layer_norm_par, par_sum_ and par_inputs against the one-layer kernels and the same arithmetic in PyTorch."""
+    from pi05_vllm.ops import vit_kernels as vk
+
+    g, m, n = 3, 512, 1152
+    torch.manual_seed(0)
+    x = torch.randn(m, n, device=DEV).to(torch.bfloat16)
+    xs = torch.randn(g * m, n, device=DEV).to(torch.bfloat16)
+    w, b = (torch.randn(g, n, device=DEV).to(torch.bfloat16) for _ in range(2))
+    for src in (x, xs):
+        for quant in (False, True):
+            got = vk.layer_norm_par(src, w, b, 1e-6, m=m, quant=quant)
+            for i in range(g):
+                s = slice(i * m, (i + 1) * m)
+                want = vk.layer_norm(src if src is x else src[s], w[i], b[i], 1e-6, quant=quant)
+                for p, q in zip(got if quant else (got,), want if quant else (want,)):
+                    assert torch.equal(p[s], q)
+    ys = torch.randn(g * m, n, device=DEV).to(torch.bfloat16)
+    for own in (None, xs):
+        want = x.float()
+        for i in range(g):
+            s = slice(i * m, (i + 1) * m)
+            want = want + (ys[s].float() - (x if own is None else own[s]).float())
+        assert torch.equal(vk.par_sum_(x.clone(), ys, own), want.to(torch.bfloat16))
+    prev = torch.randn(g * m, n, device=DEV).to(torch.bfloat16)
+    got = vk.par_inputs(x, prev)
+    for i in range(g):
+        want = (x.float() + (prev[i * m:(i + 1) * m].float() - prev[:m].float())).to(torch.bfloat16)
+        assert torch.equal(got[i * m:(i + 1) * m], want)
+
+
+@pytest.mark.parametrize("n,k,cfg", [(256, 2048, (64, 128, 64, 1, 4, 3)), (200, 2048, (128, 64, 128, 2, 8, 3)),
+                                     (128, 16384, (64, 64, 128, 4, 4, 3)), (96, 4096, (64, 32, 64, 4, 4, 3))])
+@pytest.mark.parametrize("m", [17, 192])
+def test_lin4_gemm_is_the_fp8_gemm_on_the_decoded_codes(n, k, cfg, m):
+    """ops/w4a8.lin4_gemm decodes exactly lin4_codes: same result as vit_gemm on them up to the order of the fp32 sums,
+    close to the fp32 product, repeatable, for rows and columns that do not fill the last tile."""
+    from pi05_vllm.ops.vit_kernels import vit_gemm
+    from pi05_vllm.ops.w4a8 import W4Config, fp8_gemm, lin4_codes, lin4_gemm, lin4_pack, lin4_quantize
+
+    g = torch.Generator(device="cuda").manual_seed(n + m)
+    nib, base, ws = lin4_quantize(torch.randn(n, k, device="cuda", generator=g) * 0.01)
+    codes, words = lin4_codes(nib, base), lin4_pack(nib)
+    x = torch.randn(m, k, device="cuda", generator=g)
+    xs = (x.abs().amax(1) / 448.0).float()
+    xq = (x / xs[:, None]).to(torch.float8_e4m3fn)
+    got = lin4_gemm(xq, xs, words, base, ws, W4Config(*cfg))
+    assert torch.equal(got, lin4_gemm(xq, xs, words, base, ws, W4Config(*cfg)))
+    ref = (xq.float() * xs[:, None]) @ (codes.float() * ws[:, None]).t()
+    rel = lambda a, b: float((a.float() - b.float()).norm() / b.float().norm())  # noqa: E731
+    assert rel(got, ref) < 4e-3, rel(got, ref)
+    assert rel(got, vit_gemm(xq, codes, a_scale=xs, w_scale=ws)) < 4e-3
+    assert torch.equal(fp8_gemm(xq, xs, codes, ws, W4Config(*cfg)), got)  # plain E4M3 weights: the same sums

@@ -218,6 +218,7 @@ class Pi05ActionExpert(nn.Module):
         if os.environ.get("PI05_TUNED_STEP"):  # kernel configs tuned in the denoise graph (bench/tune_step.py)
             self.load_tuned(os.environ["PI05_TUNED_STEP"])
         self.rope_cos: torch.Tensor | None = None  # shared with the prefix (set by the top-level model)
+        self.cond: torch.Tensor | None = None  # [width] added to every action row's embedding (pi05_vllm/prepared.py)
         self.rope_sin: torch.Tensor | None = None
 
     # ---------------------------------------------------------------- weights
@@ -395,7 +396,7 @@ class Pi05ActionExpert(nn.Module):
             return self._step_epilogues(x_t, step_idx, table, stash, positions, slot_offset)
         eps, last, pdl = self.eps, self.num_layers - 1, self.pdl
         # fp32 action_in_proj output; the first kernel rounds it to bf16 (the expert's input dtype).
-        h, x = gated_res_adarms(self.action_in_proj(x_t), None, None, table[0, 0], table[0, 1], eps, pdl=pdl)
+        h, x = gated_res_adarms(self._in(x_t), None, None, table[0, 0], table[0, 1], eps, pdl=pdl)
         for i, layer in enumerate(self.layers):
             if self._prefetching and not (i == last and step_idx == self.num_steps - 1):
                 self._prefetch((i + 1) % self.num_layers)  # wraps to layer 0 of the next step
@@ -428,6 +429,10 @@ class Pi05ActionExpert(nn.Module):
                 h, y, table[2 * i + 1, 2], table[nxt, 0], table[nxt, 1], eps, store_h=i < last, pdl=pdl
             )
         return self._out(x, step_idx)
+
+    def _in(self, x_t: torch.Tensor) -> torch.Tensor:
+        h = self.action_in_proj(x_t)
+        return h if self.cond is None else h + self.cond
 
     def _out(self, x: torch.Tensor, step_idx: int) -> torch.Tensor:
         if self.hidden_out is not None and step_idx == self.num_steps - 1:
@@ -532,7 +537,7 @@ class Pi05ActionExpert(nn.Module):
         cfg_o = fused_config(width, q_dim)
         cfg_gu = fused_config(inter, width, gelu_mul=True)
         cfg_down = fused_config(width, inter)
-        h, x = gated_res_adarms(self.action_in_proj(x_t), None, None, table[0, 0], table[0, 1], eps, pdl=pdl)
+        h, x = gated_res_adarms(self._in(x_t), None, None, table[0, 0], table[0, 1], eps, pdl=pdl)
         for i, layer in enumerate(self.layers):
             if self._prefetching and not (i == last and step_idx == self.num_steps - 1):
                 self._prefetch((i + 1) % self.num_layers)

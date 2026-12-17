@@ -62,6 +62,78 @@ d1 also measures latency for the combinations on the original checkpoint (pool2 
 without a head): latency does not depend on weight values. The endpoint objective and the s2 placeholder follow the
 second reading list (README, "Papers 182-306").
 
+## Outcomes of rounds 2 and 3 (2026-12-16; REPORT.md, "Trained add-ons, round 3")
+
+- **New R1 passes, engine only:** H2 with a bf16 head (8.58 ms) and with FP8 expert attention (8.68 ms), neither
+  measurably faster than H2 (8.66 ms in the same job).
+- **`a1_k1` fails on dispersion only** (7.98 ms; energy bound 0.016 against 0.03; spread 1.088, out-of-cloud +8.1).
+  If any of the fixes below passes, it is the new fastest gated configuration (7.84-7.98 ms against H2's 8.6).
+  - a4: noise 0.93, fitted on dev frames, fixed the spread but shifted the gripper's mean (perturbed bound 0.100).
+  - a4b: the same fit with the gripper's noise unscaled (`noisekeep=7`) passes every clean row but still shifts the
+    gripper on perturbed frames (0.090). The noise lever is exhausted for this model.
+  - Training-side, on B200s, both failed the same way:
+    - a6e (`a6_e3`): energy weight 0.3 instead of 0.1; spread 1.114;
+    - a6r (`a6_r64`): rank 64 at lr 1e-4; spread 1.091.
+  - **Cause:** the energy loss counted each sample's matched-noise teacher sample in its cross term. That pushed
+    samples apart (REPORT.md, round 3). Fixed on 2026-12-16; a8k (`a8_k1`) and a8e (`a8_e3`) retrain `a1_k1`'s
+    recipe with the fix at weights 0.1 and 0.3.
+    Result: spread fixed (0.98-1.01), energy and shift pass; both fail clean out-of-cloud, `a8_k1` narrowly
+    (+3.86 against +3; 8.16 ms).
+    Its excess is mostly the joints' per-frame shape, not spread (REPORT.md). A pass by a later variant must also
+    pass the second test set (`data/droid101_test2.npz`, job r1t2).
+    A noise fit chosen on dev frames (`noise=0.98,noisekeep=7`) passed the original test frames but failed the second
+    set's clean shift (0.061) and out-of-cloud (+3.24) rows. H2 misses that set's clean shift row by 0.001.
+    a10 (`a10_kp`, started 18:05): `a8_k1`'s recipe with LoRA on Gemma's prefix as well, 180 minutes.
+    Stopped at 50 minutes: dev 0.037 with shifts up to 0.12, worse than `a8_k1` at the same steps.
+    a8b (started 18:30): `a8_k1`'s systematic joint offset, fitted on dev frames, folded into its output bias
+    (`a8_k1b`) and judged once on a third test set drawn from 16 unused shards.
+    Result: fails, narrowly. Third set: perturbed joint 4 shift 0.053, everything else passes. H2 passes the
+    third set.
+    a11 (`a11_ak1`, started 2026-12-17 02:13, about $25 approved): `a8_k1` trained on with augmented frames and
+    teacher samples computed on them, then bias-corrected and judged once on a fourth 16-shard test set.
+    Result: fails the fourth set's clean out-of-cloud row (+3.11; point +2.68); every other row passes. For
+    information it passes test1 and fails test2 (clean out-of-cloud +3.18) and test3 (perturbed joint 4 shift
+    0.054, as `a8_k1b`). H2 passes the fourth set. `a11_ak1b` takes 7.92 ms, about 0.7 ms less than H2.
+- **The prepared track** (2026-12-16; Gemma runs between calls on the frame before the newest one, reported separately):
+  a call takes about 2.15 ms with two expert passes (`pi05_vllm/prepared.py`). `b1` levelled off at dev energy 0.035.
+  `b2` puts the predicted robot state in the prepared prompt, corrects Gemma layers 12-17 and trains on their true K/V.
+  No network has passed R1 yet (REPORT.md, "The prepared track"). `b2` is at R1's limits on the standard arms but leaves 97% of
+  the K/V change uncorrected and fails when only the newest frame changes. `bench/bridge_fit.py`: a network that fits in 2.5 ms cannot match Gemma's K/V well enough
+  to change the actions. `b3` (`bench/b3_job.sh`) trains on the actions alone, with newest frames that really differ; it levelled off at dev energy 0.023.
+  Since 2026-12-17 the main line is the difference policy (REPORT.md): the original model's finished actions on the earlier frame, moved by
+  a small policy that runs on the whole newest frame. `f1` (`bench/f1_job.sh`) trained `s1` for it and failed R1 on dev; `f2` (`a1_pool`, every weight) got
+  worse and was stopped. `bench/f3_job.sh` uses adapters: `f3` with all layers, `f4` with every 2nd layer reused from the earlier frame.
+  `f4` failed on dev; `f3` passed on dev and failed on the held-out `test3`. The line now is the derivative policy (REPORT.md): `i1`-`i6` were 25-minute
+  trials from `f3`, `i7` trains `i5`'s settings for 2 hours. A pass on dev needs a new held-out set (`test3` is used up).
+- **Token layouts measured for one pass** (original weights):
+  - all 512 tokens: 7.84 ms;
+  - letterbox: 7.15 ms;
+  - pool2: 5.79 ms.
+- **Letterbox is dropped:** even on the Triton SigLIP path (added 2026-12-16), vision takes 2.69 ms, and letterbox
+  with pool2 runs at 5.85 ms against pool2's 5.77. SigLIP costs about 90 us per layer at any row count here.
+- **After pooling, vision (2.4 ms of 5.8) is the largest stage:** the `vitdrop=A:B` lever (2026-12-16) skips
+  SigLIP layers, at about 0.1 ms each. With pooling and one pass, the original weights measure 5.33 ms with
+  `vitdrop=15:21` and 4.81 ms with `12:24`. Jobs started on 2026-12-16 train pooled one-pass adapters with the drop:
+  - a7 (`a7_pk1v6`): layers 15-20 dropped; stopped at dev 0.089 (step 39,000);
+  - a7b (`a7_pk1v12`): layers 12-23 dropped; stopped at dev 0.21 (step 24,000).
+  The pooled one-pass layout without the drop (a5_pk1) was at 0.06, so dropping layers needs a pooled adapter that
+  passes first.
+  `train_distill.py --patches letterbox` stays available.
+- **`a1_pool` failed narrowly; rank 64 was worse** (dev energy coefficient 0.047 against 0.033). Its noise-scale fit
+  (a2) fixed the spread but not the energy or the shift. Jobs started on 2026-12-16:
+  - a5p (`a5_r32`): rank 32, 240 minutes on the B200 at half the learning rate. Dev 0.028. R1 fails: bf16 with
+    10 steps reaches the energy limit (0.030) but out-of-cloud is +4.8; under C4's schedule energy is 0.042 (7.40 ms).
+  - a5k (`a5_pk1`): pooled tokens and one trained pass with the old energy loss. R1 fails: energy 0.054, spread 1.17
+    (6.05 ms).
+  - a9 (started 17:40): `a5_r32`'s adapters trained on for the deployed sampler with the corrected loss, one pass
+    (`a9_pk1`, about 5.8 ms) and two (`a9_pk2`, about 6.3 ms).
+    Both stopped at 85 minutes: dev 0.055 flat (one pass) and 0.043-0.051 rising (two passes).
+- **Students by pruning fail R1 at this data scale:**
+  - s1 (depth) plateaued at a dev energy coefficient of 0.28-0.31, and w1 (width) at 0.26.
+  - l1, s1's LIBERO twin, nevertheless loses only 2.1 points of LIBERO success: 94.6% against 96.7%, with a lower bound
+    of -3.05 against the 2-point margin.
+  - The closed loop is far more forgiving than R1, but R1 decides for DROID.
+
 ## Next rounds, by outcome
 
 - **`a1_pool` passes:**
@@ -80,11 +152,54 @@ second reading list (README, "Papers 182-306").
   - Train longer.
   - Add image perturbations to training, with an online teacher.
   - Then a LIBERO student for closed-loop evidence.
-- **The student's sampler:** one or two trained passes (d2). 4-bit weights are out: at 192 rows the fastest 4-bit
-  prefix GEMMs are slower than 8-bit (README, "Papers 182-306").
+- **The student's sampler:** one or two trained passes (d2). 4-bit weights alone do not
+  help: the prefix GEMMs are limited by arithmetic. 4-bit weights and activations with split-K save 0.2 ms of prefix in
+  the lane, perhaps 0.5 with fused quantisation, but fail R1 untrained (corrected 2026-12-16; REPORT.md, "What limits the
+  prefix's GEMMs at 176 rows").
 - **Toward 2.5 ms (s2, can still change after s1 and d2):** s1 with SigLIP averaging after its 5th layer (teacher
   layer 7; about −0.3 ms), half-width Gemma MLPs (about −0.3 ms) and a one-pass round: 1.9-2.1 ms estimated. If s1
   fails clearly, a contiguous-layer student or the full-depth `w1` instead.
+
+## Strict 5 ms (from 2026-12-17)
+
+The user set 5 ms as the target for now, strict results only (everything from the newest frame); the prepared track
+stays separate. The binding row is R1's mean shift, not energy: H2's largest shift bound is 0.037-0.051 on the four
+test sets, so every lossy lever is screened for shift on dev frames first. Budget $75 for stages 0-3 and the
+confirmation; stage 4 needs a new approval. Jobs a12-a15.
+
+- **Stage 0, `a12` (RTX, about $10):** measurements. FP8 gate_up / down at 448-640 rows (vLLM's 128-row tiles pad 560
+  and 576 rows to 640), prefix attention kernels, H2 with depth=skip:2 / 3 / 5 and kernels=group, NVFP4 MLPs in the
+  lane, and dev R1 for `q2f` / `q2g` (NVFP4 without rotation). Fund lossless items that save at least 0.1 ms; fund
+  NVFP4 only for at least 0.8 ms of prefix and dev energy about 0.03 or less.
+  Result: no FP8 tile, provider or attention kernel saves 0.1 ms; NVFP4 MLPs save 0.44 ms of prefix (not funded);
+  0.27 ms per K/V-only layer. H2's dev baseline: largest shift bound 0.047 (clean j6). The NVFP4 screen failed to
+  calibrate under depth=skip:1; `a12b` reran it: `q2fv` / `q2gv` (no rotation) reach dev energy 0.022-0.028 but fail
+  clean ooc (4.4 / 3.6). SigLIP fc2 with K padded to 4352 and split-K 2 saves 0.13 ms (lossless; queued behind
+  stages 2-3) (REPORT.md, "Strict 5 ms, stage 0").
+- **Stage 1:** the funded lossless kernels, behind flags (row-aware FP8 tiles, fused GeGLU + group quantisation, an
+  attention provider switch, SigLIP split-K, then the expert's first pass beside the prefix).
+  Result: only SigLIP's fc2 qualified (stage 0). `PI05_VIT_FC2_PAD` (zero-padded K, no split-K: split-K was slower)
+  is bit-exact on H2's dev actions and saves 0.14 ms p50 (8.64 -> 8.50); on in `bench/kernel_flags.sh` since 12:15
+  (jobs a16, a16b; REPORT.md, "Strict 5 ms, stage 1").
+- **Stage 2:** fake FP8 quantisation in `pi05_train`, and H2's head retrained under the deployed numerics on 126k
+  frames (`a13_h`). Go: dev shift bound at least 0.01 below H2's with energy no worse; otherwise stop before stage 3.
+  Result: go. `a13_h` dev shift bound 0.026 / 0.025 (H2: 0.047 / 0.043), e_mean 0.0103 / 0.0083 (H2: 0.0111 /
+  0.0089), latency unchanged (REPORT.md, "Strict 5 ms, stage 2").
+- **Stage 3:** SwiftKV-style K/V-only layers (arXiv 2410.03960): rank-256 LoRA on those layers' k/v only (tower
+  `kv`), `a14_s2` (skip:2) and `a14_s4` (skip:4) side by side. Started from the original weights: the closed-form
+  `cut` read-out needs per-position intercepts the deployed projections lack. Go: dev R1 passes with every shift
+  bound at most 0.04.
+  Result: a14_s4 fails clearly (dev energy 0.08). a14_s2 passes dev R1 deployable with H2's head, but its perturbed
+  shift bound is 0.0405 (rule: at most 0.04); `a13_h` fails on it (clean ooc 3.64). Next: `a17_h`, a13's recipe on
+  a14_s2 under `q1v_a14_s2` at skip:2, same go rule, then test5 once (REPORT.md, "Strict 5 ms, stage 3").
+- **Confirmation:** a fifth 16-shard test set, scored once under a rule written into the job header first.
+  `data/droid101_test5.npz` (job a15, `bench/a15_job.sh prep`): 512 frames, 8 episodes from each of shards 32, 160,
+  287, 416, 544, 672, 800, 928, 1056, 1184, 1312, 1440, 1568, 1696, 1824, 1952 (none in any other split). H2 there:
+  PASS, clean shift bound 0.048 (j6), e_mean 0.0107, ooc 1.56; perturbed 0.044 (j2), 0.0098, 1.09.
+  Result (job a15p): **A17 passes test5** (a14_s2 + `a17_h`, `weights=q1v_a14_s2,kernels=best,depth=skip:2`): clean
+  shift 0.033, e_mean 0.0147, ooc 2.17; perturbed 0.039, 0.0123, 1.38. 8.23 ms p50 against H2's 8.53 in the same job.
+- **Stage 4 (needs the user's approval):** NVFP4 MLPs trained under their numerics (-0.44 ms at most), a one-pass expert
+  with numerics-aware training (about -0.6 ms), skip:3 (-0.27 ms): about 6.9 ms if all pass.
 
 ## Data and disk
 

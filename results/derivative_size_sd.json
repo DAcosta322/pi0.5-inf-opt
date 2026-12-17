@@ -1,0 +1,13 @@
+{
+ "what": "std of the original model's actions across noises on R1's dev frames (dist_gate.seed_std of results/r1_dev's ref arm), in normalised units: the scale of the derivative policy's correction size, the same as bench/derivative_score.py's",
+ "sd": [
+  0.16328,
+  0.18349,
+  0.15795,
+  0.16526,
+  0.19395,
+  0.19033,
+  0.18684,
+  0.19594
+ ]
+}

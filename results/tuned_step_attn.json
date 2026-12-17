@@ -1,0 +1,1165 @@
+{
+ "env": {
+  "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "capability": [
+   12,
+   0
+  ],
+  "sms": 188,
+  "mem_gb": 95.1,
+  "l2_bytes": 134217728,
+  "torch": "2.13.0+cu129",
+  "cuda": "12.9",
+  "slurm_job": "1361",
+  "mps_pct": null,
+  "time": "2026-12-12T06:59:52"
+ },
+ "setup": {
+  "engine_load_s": 19.9,
+  "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "iters": 10,
+  "reps": 5,
+  "pdl": true
+ },
+ "base": {
+  "file": "results/tuned_step.json",
+  "splitk": {
+   "2560,1024,0,0": [
+    32,
+    128,
+    8,
+    8,
+    1
+   ],
+   "1024,2048,0,0": [
+    32,
+    512,
+    4,
+    4,
+    1
+   ],
+   "4096,1024,1,1": [
+    32,
+    256,
+    4,
+    4,
+    1
+   ],
+   "1024,4096,1,0": [
+    16,
+    512,
+    8,
+    2,
+    1
+   ],
+   "4096,1024,0,1": [
+    64,
+    64,
+    16,
+    8,
+    1
+   ],
+   "1024,4096,0,0": [
+    16,
+    512,
+    8,
+    8,
+    1
+   ]
+  },
+  "attn": {
+   "config": [
+    16,
+    64,
+    8,
+    8,
+    2
+   ],
+   "preload": true
+  }
+ },
+ "S6": {
+  "spec": "schedule=euler5,weights=q1a,kernels=best,depth=skip:1",
+  "keys": {
+   "qkv": [
+    [
+     2560,
+     1024,
+     0,
+     false
+    ]
+   ],
+   "o": [
+    [
+     1024,
+     2048,
+     0,
+     false
+    ]
+   ],
+   "gate_up": [
+    [
+     4096,
+     1024,
+     1,
+     true
+    ]
+   ],
+   "down": [
+    [
+     1024,
+     4096,
+     1,
+     false
+    ]
+   ]
+  },
+  "result": {
+   "production_ms": 3.825644683837891,
+   "tuned_ms": 2.725366401672363,
+   "final_runs": {
+    "production": [
+     3.8259647369384764,
+     3.8272254943847654,
+     3.8255294799804687,
+     3.825644683837891,
+     3.8237152099609375
+    ],
+    "tuned": [
+     2.7296159744262694,
+     2.724537658691406,
+     2.7232160568237305,
+     2.728838348388672,
+     2.725366401672363
+    ]
+   },
+   "drift": 0.000969757791608572,
+   "attn": {
+    "config": [
+     16,
+     64,
+     8,
+     8,
+     2
+    ],
+    "preload": true,
+    "pre_blocks": 1,
+    "balanced": true,
+    "coop": true
+   },
+   "splitk": {
+    "2560,1024,0,0": [
+     32,
+     128,
+     8,
+     8,
+     1
+    ],
+    "1024,2048,0,0": [
+     32,
+     512,
+     4,
+     4,
+     1
+    ],
+    "4096,1024,1,1": [
+     32,
+     256,
+     4,
+     4,
+     1
+    ],
+    "1024,4096,1,0": [
+     16,
+     512,
+     8,
+     2,
+     1
+    ]
+   }
+  },
+  "measurements": [
+   {
+    "tag": "production",
+    "ms": 3.8226,
+    "deterministic": true,
+    "drift": null,
+    "ok": true
+   },
+   {
+    "tag": "base attention",
+    "ms": 2.9739,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=False",
+    "ms": 3.0879,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=False x1 bal=False coop=True",
+    "ms": 2.8214,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=False x1 bal=True coop=False",
+    "ms": 3.0807,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=False x1 bal=True coop=True",
+    "ms": 2.8081,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True",
+    "ms": 2.9761,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x1 bal=False coop=True",
+    "ms": 2.7291,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x1 bal=True coop=False",
+    "ms": 2.9754,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x1 bal=True coop=True",
+    "ms": 2.7163,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x2 bal=False coop=False",
+    "ms": 3.1699,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x2 bal=False coop=True",
+    "ms": 2.9273,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x2 bal=True coop=False",
+    "ms": 3.2145,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x2 bal=True coop=True",
+    "ms": 2.9297,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x3 bal=False coop=False",
+    "ms": 3.6139,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x3 bal=False coop=True",
+    "ms": 3.3671,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x3 bal=True coop=False",
+    "ms": 3.5833,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 2) preload=True x3 bal=True coop=True",
+    "ms": 3.4226,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=False",
+    "ms": 3.2813,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=False x1 bal=False coop=True",
+    "ms": 2.9923,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=False x1 bal=True coop=False",
+    "ms": 3.1766,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=False x1 bal=True coop=True",
+    "ms": 2.9333,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True",
+    "ms": 2.9962,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x1 bal=False coop=True",
+    "ms": 2.7754,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x1 bal=True coop=False",
+    "ms": 2.9787,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x1 bal=True coop=True",
+    "ms": 2.7423,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x2 bal=False coop=False",
+    "ms": 3.1324,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x2 bal=False coop=True",
+    "ms": 2.8958,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x2 bal=True coop=False",
+    "ms": 3.1771,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x2 bal=True coop=True",
+    "ms": 2.9082,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x3 bal=False coop=False",
+    "ms": 3.4574,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x3 bal=False coop=True",
+    "ms": 3.189,
+    "deterministic": true,
+    "drift": 0.0009874011157080531,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x3 bal=True coop=False",
+    "ms": 3.4088,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 8, 8, 1) preload=True x3 bal=True coop=True",
+    "ms": 3.1894,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=False",
+    "ms": 3.0985,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=False x1 bal=False coop=True",
+    "ms": 3.0586,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=False x1 bal=True coop=False",
+    "ms": 3.0709,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=False x1 bal=True coop=True",
+    "ms": 3.0198,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True",
+    "ms": 3.017,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x1 bal=False coop=True",
+    "ms": 2.9037,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x1 bal=True coop=False",
+    "ms": 2.998,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x1 bal=True coop=True",
+    "ms": 2.8972,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x2 bal=False coop=False",
+    "ms": 3.0795,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x2 bal=False coop=True",
+    "ms": 3.0378,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x2 bal=True coop=False",
+    "ms": 3.0711,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x2 bal=True coop=True",
+    "ms": 3.0249,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x3 bal=False coop=False",
+    "ms": 3.4193,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x3 bal=False coop=True",
+    "ms": 3.3048,
+    "deterministic": true,
+    "drift": 0.0009151446865871549,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x3 bal=True coop=False",
+    "ms": 3.403,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 4, 8, 2) preload=True x3 bal=True coop=True",
+    "ms": 3.3182,
+    "deterministic": true,
+    "drift": 0.0010453122667968273,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=False",
+    "ms": 3.0487,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=False x1 bal=False coop=True",
+    "ms": 2.7378,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=False x1 bal=True coop=False",
+    "ms": 3.0288,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=False x1 bal=True coop=True",
+    "ms": 2.719,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True",
+    "ms": 3.0397,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x1 bal=False coop=True",
+    "ms": 2.7341,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x1 bal=True coop=False",
+    "ms": 3.0393,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x1 bal=True coop=True",
+    "ms": 2.7661,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x2 bal=False coop=False",
+    "ms": 3.0554,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x2 bal=False coop=True",
+    "ms": 2.7383,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x2 bal=True coop=False",
+    "ms": 3.0428,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x2 bal=True coop=True",
+    "ms": 2.7322,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x3 bal=False coop=False",
+    "ms": 3.4174,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x3 bal=False coop=True",
+    "ms": 2.985,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x3 bal=True coop=False",
+    "ms": 3.4174,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 4, 3) preload=True x3 bal=True coop=True",
+    "ms": 3.0125,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=False",
+    "ms": 3.0414,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=False x1 bal=False coop=True",
+    "ms": 2.9065,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=False x1 bal=True coop=False",
+    "ms": 3.0189,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=False x1 bal=True coop=True",
+    "ms": 2.892,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True",
+    "ms": 2.995,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x1 bal=False coop=True",
+    "ms": 2.9038,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x1 bal=True coop=False",
+    "ms": 2.9864,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x1 bal=True coop=True",
+    "ms": 2.8844,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x2 bal=False coop=False",
+    "ms": 3.0866,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x2 bal=False coop=True",
+    "ms": 2.9497,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x2 bal=True coop=False",
+    "ms": 3.0838,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x2 bal=True coop=True",
+    "ms": 2.938,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x3 bal=False coop=False",
+    "ms": 3.2842,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x3 bal=False coop=True",
+    "ms": 3.1587,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x3 bal=True coop=False",
+    "ms": 3.318,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 4, 3) preload=True x3 bal=True coop=True",
+    "ms": 3.1722,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=False",
+    "ms": 3.0738,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=False x1 bal=False coop=True",
+    "ms": 2.7844,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=False x1 bal=True coop=False",
+    "ms": 3.0466,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=False x1 bal=True coop=True",
+    "ms": 2.7742,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True",
+    "ms": 3.0408,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x1 bal=False coop=True",
+    "ms": 2.7907,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x1 bal=True coop=False",
+    "ms": 3.0214,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x1 bal=True coop=True",
+    "ms": 2.7801,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x2 bal=False coop=False",
+    "ms": 3.061,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x2 bal=False coop=True",
+    "ms": 2.8164,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x2 bal=True coop=False",
+    "ms": 3.0622,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x2 bal=True coop=True",
+    "ms": 2.8166,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x3 bal=False coop=False",
+    "ms": 3.174,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x3 bal=False coop=True",
+    "ms": 2.9378,
+    "deterministic": true,
+    "drift": 0.0009138064342550933,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x3 bal=True coop=False",
+    "ms": 3.1842,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 8, 8, 3) preload=True x3 bal=True coop=True",
+    "ms": 2.9262,
+    "deterministic": true,
+    "drift": 0.000986596685834229,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=False",
+    "ms": 3.0779,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=False x1 bal=False coop=True",
+    "ms": 2.9573,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=False x1 bal=True coop=False",
+    "ms": 3.0591,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=False x1 bal=True coop=True",
+    "ms": 2.9518,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True",
+    "ms": 3.0461,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x1 bal=False coop=True",
+    "ms": 2.9398,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x1 bal=True coop=False",
+    "ms": 3.0363,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x1 bal=True coop=True",
+    "ms": 2.9382,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x2 bal=False coop=False",
+    "ms": 3.0382,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x2 bal=False coop=True",
+    "ms": 2.9525,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x2 bal=True coop=False",
+    "ms": 3.0419,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x2 bal=True coop=True",
+    "ms": 2.9411,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x3 bal=False coop=False",
+    "ms": 3.1255,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x3 bal=False coop=True",
+    "ms": 3.0754,
+    "deterministic": true,
+    "drift": 0.0009973010746762156,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x3 bal=True coop=False",
+    "ms": 3.1233,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 32, 4, 8, 3) preload=True x3 bal=True coop=True",
+    "ms": 3.069,
+    "deterministic": true,
+    "drift": 0.0010942830704152584,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=False",
+    "ms": 3.169,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=False x1 bal=True coop=False",
+    "ms": 3.177,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=True",
+    "ms": 3.1163,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=True x1 bal=True coop=False",
+    "ms": 3.1169,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=True x2 bal=False coop=False",
+    "ms": 3.3188,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=True x2 bal=True coop=False",
+    "ms": 3.3226,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=True x3 bal=False coop=False",
+    "ms": 3.5421,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "v attn (16, 64, 12, 8, 1) preload=True x3 bal=True coop=False",
+    "ms": 3.6134,
+    "deterministic": true,
+    "drift": 0.0010262951254844666,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.826,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 2.7296,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8272,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 2.7245,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8255,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 2.7232,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8256,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 2.7288,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   },
+   {
+    "tag": "final production",
+    "ms": 3.8237,
+    "deterministic": true,
+    "drift": 0.0,
+    "ok": true
+   },
+   {
+    "tag": "final tuned",
+    "ms": 2.7254,
+    "deterministic": true,
+    "drift": 0.000969757791608572,
+    "ok": true
+   }
+  ]
+ },
+ "attn": {
+  "config": [
+   16,
+   64,
+   8,
+   8,
+   2
+  ],
+  "preload": true,
+  "pre_blocks": 1,
+  "balanced": true,
+  "coop": true
+ },
+ "splitk": {
+  "2560,1024,0,0": [
+   32,
+   128,
+   8,
+   8,
+   1
+  ],
+  "1024,2048,0,0": [
+   32,
+   512,
+   4,
+   4,
+   1
+  ],
+  "4096,1024,1,1": [
+   32,
+   256,
+   4,
+   4,
+   1
+  ],
+  "1024,4096,1,0": [
+   16,
+   512,
+   8,
+   2,
+   1
+  ],
+  "4096,1024,0,1": [
+   64,
+   64,
+   16,
+   8,
+   1
+  ],
+  "1024,4096,0,0": [
+   16,
+   512,
+   8,
+   8,
+   1
+  ]
+ }
+}

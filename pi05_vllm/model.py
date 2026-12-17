@@ -10,6 +10,7 @@ output into robot actions.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Hashable, Iterable
 from typing import Any
 
@@ -106,8 +107,10 @@ class Pi05ForActionPrediction(nn.Module, SupportsMultiModal, SupportsEncoderCuda
         self.num_slots = _round_up(max_tokens + config.action_horizon, STASH_BLOCK)
         # The key is a constant inside the compiled prefix graph, and vLLM caches compiled graphs across
         # processes, so it must not depend on the process (an id()-based key broke cached artifacts).
-        # One live model per process: a newer instance re-registers (and takes over) the key.
-        self.stash_key = "pi05"
+        # One live model per key and process: a newer instance re-registers (and takes over) it. A second engine beside
+        # the first needs its own key (PI05_STASH_KEY) and must run eager, so that no compiled graph with that key
+        # reaches the cache (pi05_vllm/difference.py make_lanes).
+        self.stash_key = os.environ.get("PI05_STASH_KEY", "pi05")
         # Not a registered buffer: nothing in vLLM should move or snapshot it.
         self.kv_stash = torch.zeros(text.num_hidden_layers, self.num_slots, 2 * text.head_dim)
         register_stash(self.stash_key, self.kv_stash)

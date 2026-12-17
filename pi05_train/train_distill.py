@@ -7,8 +7,11 @@
                    --keep-vit (SigLIP), every weight trained (fp32 masters, bf16 compute) except the token embedding
 
 Levers under training, exactly as the fast lane applies them: --tokens pool2 (2x2 means of each camera's SigLIP
-tokens at their top-left patches' RoPE positions, pi05_vllm/token_select.pool2; prompt positions unchanged) and
---skip N (depth=skip:N). Deploy the result with the same levers (tokens=pool2,depth=skip:N).
+tokens at their top-left patches' RoPE positions, pi05_vllm/token_select.pool2; prompt positions unchanged),
+--patches letterbox (SigLIP sees only the 160 content patches per camera, patch rows 3-12 of 180x320 frames resized
+with padding, at their own RoPE positions, pi05_vllm/lossy.py LETTERBOX_ROWS), --vit-drop A:B (vitdrop=A:B: SigLIP
+layers A..B-1 do not run), --vit-par A:K (vitpar=A:K: SigLIP layers from A on side by side in groups of K) --skip N (depth=skip:N) and --kv-only A.B.C (depth=kv:A.B.C). Deploy the
+result with the same levers (tokens=pool2,depth=skip:N; patches=letterbox,depth=skip:N).
 
 Loss: the teacher's velocity at --points of the 10 points its euler10 trajectory visits, for --samples of each frame's
 cached noises (pi05_train/teacher_cache.py; one cache directory per --train directory): MSE on the robot dims, the
@@ -21,7 +24,9 @@ SigLIP), each as mean squared error over valid rows relative to the teacher's me
 --objective endpoint instead trains for --passes Euler passes (schedule euler<K>): from each picked cached noise, K
 passes of the model must land on the teacher's 10-step sample for that noise (same weighted MSE), plus
 --energy-weight x the energy distance between the frame's picked samples and all of its cached teacher samples
-(first 8 actions, robot dims), which keeps their spread (a single frozen pass only gives the mean).
+(first 8 actions, robot dims), which keeps their spread (a single frozen pass only gives the mean). With --targets
+online the noises are fresh (--teacher-samples per frame) and the teacher samples from them on the step's frames,
+after --augment (since 2026-12-17).
 Eval (step 0 = the levers without training, then every --eval-every steps): the first --eval-frames clean frames of
 data/droid101_dev.npz, --eval-samples fixed noises, the trained model's sampler (euler10, or euler<K>) with its
 levers against the teacher's full model with euler10 on the same noises: mse, spread ratio, largest mean shift in
@@ -60,7 +65,7 @@ from pi05_train.distill import (CacheSet, LoRA, TrainSet, export_checkpoint, ffn
                                 ffn_ls_down, ffn_stats, lora_targets, parse_keep, prune_ffn, student_config,
                                 student_weights)
 from pi05_train.model import Pi05Torch, assemble, pack_prefix  # noqa: E402
-from pi05_vllm.lossy import PROP_BIAS  # noqa: E402
+from pi05_vllm.lossy import LETTERBOX_ROWS, PROP_BIAS, LossyConfig  # noqa: E402
 from pi05_vllm.sampler import get_schedule  # noqa: E402
 from pi05_train.train_tokens import cached_targets, weighted_mse  # noqa: E402
 
@@ -88,6 +93,18 @@ def nmse(s: torch.Tensor, t: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
     return err / ((t.float().pow(2) * m).sum() + 1e-12)
 
 
+def letterbox_patches(device) -> torch.Tensor:
+    """The patches SigLIP sees under patches=letterbox, per camera (long [160]): rows LETTERBOX_ROWS of the 16x16 grid."""
+    r0, r1 = LETTERBOX_ROWS
+    return torch.arange(r0 * 16, r1 * 16, device=device)
+
+
+def letterbox_positions(cams: int, device) -> torch.Tensor:
+    """RoPE positions [cams * 160] of the letterbox patches: 256 * camera + patch, as the fast lane's enc_pos."""
+    kept = letterbox_patches(device).float()
+    return torch.cat([256.0 * c + kept for c in range(cams)])
+
+
 class Distilled:
     """The model being trained: the teacher itself with adapters (lora) or a student; forward with its levers."""
 
@@ -99,10 +116,22 @@ class Distilled:
         tnote = teacher.cfg.get("distilled") or {}
         self.t_lev = {"tokens": tnote.get("tokens", "all"), "merge_vit": tnote.get("merge_vit"),
                       "prop": tnote.get("prop", "none")}
+        if tnote.get("vitdrop", "none") != "none":
+            raise SystemExit(f"the teacher was trained with vitdrop={tnote['vitdrop']}: not supported as a teacher")
+        if tnote.get("vitpar", "none") != "none":
+            raise SystemExit(f"the teacher was trained with vitpar={tnote['vitpar']}: not supported as a teacher")
+        self.vit_drop = LossyConfig.parse(f"vitdrop={args.vit_drop}").vit_dropped
+        self.vit_par = LossyConfig.parse(f"vitpar={args.vit_par}").vit_par
+        if tnote.get("kv_only", "none") != "none":
+            raise SystemExit(f"the teacher was trained with depth=kv:{tnote['kv_only']}: not supported as a teacher")
+        self.kv_only = frozenset() if args.kv_only == "none" else \
+            LossyConfig.parse(f"depth=kv:{args.kv_only}").kv_only_layers(teacher.L)
+        if tnote.get("patches", "all") != "all":
+            raise SystemExit(f"the teacher was trained with patches={tnote['patches']}: not supported as a teacher")
         if args.mode == "lora":
             self.model = teacher
             towers = [t for t in args.towers.split(",") if t]
-            self.lora = LoRA(teacher, lora_targets(teacher, towers, args.skip), rank=args.rank, alpha=args.alpha,
+            self.lora = LoRA(teacher, lora_targets(teacher, towers, args.skip, self.kv_only), rank=args.rank, alpha=args.alpha,
                              seed=args.seed)
             self.lora.install(teacher)
             self.grad_vision = "siglip" in towers
@@ -175,7 +204,9 @@ class Distilled:
         b = imgs.shape[0]
         ctx = contextlib.nullcontext() if (self.grad_vision and torch.is_grad_enabled()) else torch.no_grad()
         with ctx:
-            tok = self.model.vision(imgs.flatten(0, 1), checkpoint=self.grad_vision, pool_at=self.args.merge_vit)
+            patches = letterbox_patches(imgs.device) if self.args.patches == "letterbox" else None
+            tok = self.model.vision(imgs.flatten(0, 1), patches=patches, checkpoint=self.grad_vision,
+                                    pool_at=self.args.merge_vit, drop=self.vit_drop, par=self.vit_par)
         return tok.view(b, self.cams * tok.shape[1], -1)
 
     def prefix(self, imgs: torch.Tensor, ids, checkpoint: bool):
@@ -185,6 +216,8 @@ class Distilled:
             rows, ipos = tok, pool2_positions(self.cams, tok.device)
         elif self.args.tokens == "pool2":
             rows, ipos = pool2_rows(tok, self.cams)
+        elif self.args.patches == "letterbox":
+            rows, ipos = tok, letterbox_positions(self.cams, tok.device)
         else:
             rows = tok
             ipos = torch.arange(self.cams * 256, device=tok.device, dtype=torch.float32)
@@ -193,7 +226,7 @@ class Distilled:
             img_bias = torch.full((rows.shape[1],), PROP_BIAS, device=rows.device)
         h, pos, valid, bias, pos0 = assemble(self.model, rows, ipos, img_bias, ids, self.cams)
         kv = self.model.prefix(h, pos, valid, bias=bias if self.args.prop in ("prefix", "both") else None,
-                               skip=self.args.skip, checkpoint=checkpoint)
+                               skip=self.args.skip, checkpoint=checkpoint, kv_only=self.kv_only)
         self.exp_bias = bias if self.args.prop in ("expert", "both") else None  # for velocity() and sample()
         return kv, valid, pos0, tok
 
@@ -219,9 +252,13 @@ class Distilled:
         s_pooled = self.args.merge_vit is not None or self.args.tokens == "pool2"
         if self.args.merge_vit is not None:  # the student's 128 merged tokens: the teacher's 2x2 means
             tok_ref = rows if t_pooled else pool2_rows(full, self.cams)[0]
+        elif self.args.patches == "letterbox":  # the teacher's tokens at the student's 320 content patches
+            lb = letterbox_patches(t.device)
+            tok_ref = torch.cat([full[:, c * 256 + lb] for c in range(self.cams)], dim=1)
         else:  # SigLIP's 512 tokens before pooling
             tok_ref = full
-        return (kv, valid, rows.shape[1], t_pooled == s_pooled, tok_ref, pos0,
+        same_rows = t_pooled == s_pooled and self.args.patches == "all"  # letterbox: 320 student rows against 512
+        return (kv, valid, rows.shape[1], same_rows, tok_ref, pos0,
                 bias if lev["prop"] in ("expert", "both") else None)
 
     def state(self) -> dict:
@@ -237,6 +274,49 @@ class Distilled:
         else:
             self.refresh()
             export_checkpoint(self.args.model, self.model.w, self.cfg, out_dir, note)
+
+
+class WeightAverage:
+    """Exponential moving average of the trained parameters (--ema D, 2026-12-16): after every step
+    avg <- d avg + (1 - d) p with d = min(D, (1 + t) / (10 + t)), t counting updates. Adapters trained at a constant rate
+    jitter between evaluations (a5_r32's dev shift moved between 0.04 and 0.14), which an average removes. applied()
+    puts the averages into the parameters (evaluation, export) and the raw values back afterwards."""
+
+    def __init__(self, params: list[torch.Tensor], decay: float):
+        if not 0.0 < decay < 1.0:
+            raise ValueError(f"the averaging decay must lie in (0, 1), got {decay}")
+        self.params, self.decay, self.t = params, decay, 0
+        self.avg = [p.detach().clone() for p in params]
+
+    @torch.no_grad()
+    def update(self) -> None:
+        d = min(self.decay, (1 + self.t) / (10 + self.t))
+        self.t += 1
+        torch._foreach_lerp_(self.avg, [p.detach() for p in self.params], 1.0 - d)
+
+    @contextlib.contextmanager
+    def applied(self):
+        with torch.no_grad():
+            raw = [p.detach().clone() for p in self.params]
+            for p, a in zip(self.params, self.avg):
+                p.copy_(a)
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                for p, r in zip(self.params, raw):
+                    p.copy_(r)
+
+    def state_dict(self) -> dict:
+        return {"decay": self.decay, "t": self.t, "avg": [a.cpu() for a in self.avg]}
+
+    @torch.no_grad()
+    def load_state_dict(self, st: dict) -> None:
+        if [a.shape for a in st["avg"]] != [a.shape for a in self.avg]:
+            raise SystemExit("--resume: the saved weight average has other shapes than this run's parameters")
+        for a, s in zip(self.avg, st["avg"]):
+            a.copy_(s.to(a.device, a.dtype))
+        self.t = int(st["t"])
 
 
 @torch.no_grad()
@@ -269,19 +349,45 @@ def online_targets(d: "Distilled", feats, b: int, samples: int, points: int, on_
     return torch.stack(xs, 2).flatten(1, 2), t_sel, torch.stack(vs, 2).flatten(1, 2)
 
 
-def energy_distance(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+def online_endpoints(d: "Distilled", feats, b: int, samples: int):
+    """(noise, x0), each [B, S, H, A]: fresh noise and the teacher's euler10 sample from each noise on this step's
+    frames (feats: teacher_features() of them). The endpoint objective's targets under --targets online, where the
+    frames may be augmented (--augment), which the cache cannot hold."""
+    kv_t, valid_t, pos0_t, bias_t = feats[0], feats[1], feats[5], feats[6]
+    m = d.teacher
+    noise = torch.randn(b, samples, m.horizon, m.action_dim, device=pos0_t.device)
+    x = noise
+    sch = get_schedule("euler10")
+    with torch.no_grad(), d.teacher_view() as t:
+        for tk, hk in zip(sch.times, sch.steps):
+            tt = torch.full((b, samples), float(tk), device=x.device)
+            x = x + hk * t.velocity(kv_t, valid_t, pos0_t, x, tt, bias=bias_t).float()
+    return noise, x
+
+
+def energy_distance(x: torch.Tensor, y: torch.Tensor, pair: torch.Tensor | None = None) -> torch.Tensor:
     """Per frame: 2 E|X - Y| - E|X - X'| - E|Y - Y'| between sample sets x [B, S, ...] and y [B, T, ...] (flattened
-    per sample; distances with a 1e-8 floor inside the root, so the gradient is finite on the diagonal)."""
+    per sample; distances with a 1e-8 floor inside the root, so the gradient is finite on the diagonal).
+    pair (long [S]): the y sample that each x sample shares its noise with (the endpoint objective's picked cached
+    noises; evaluate()'s identical noises). Matched pairs are not independent draws, so the cross term skips them, as
+    scripts/dist_gate.py --paired does. Before 2026-12-16 they were included: the cross term came out low by about the
+    matched share (4 of 32 pairs in training), and at the teacher's own samples the loss pushed samples apart, so
+    one-pass adapters trained with it came out 7-11% too wide (a1_k1, a6_e3; REPORT.md, round 3)."""
     xf, yf = x.flatten(2), y.flatten(2)
 
-    def mean_dist(a, b, skip_diag: bool):
-        dd = ((a[:, :, None] - b[:, None]).pow(2).sum(-1) + 1e-8).sqrt()
-        if not skip_diag:
-            return dd.mean(dim=(1, 2))
-        n = a.shape[1]
-        return (dd.sum(dim=(1, 2)) - dd.diagonal(dim1=1, dim2=2).sum(-1)) / (n * (n - 1))
+    def dist(a, b):
+        return ((a[:, :, None] - b[:, None]).pow(2).sum(-1) + 1e-8).sqrt()
 
-    return 2 * mean_dist(xf, yf, False) - mean_dist(xf, xf, True) - mean_dist(yf, yf, True)
+    def mean_without(dd: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:  # [B, S, T] skipping (i, idx[i])
+        keep = torch.ones(dd.shape[1:], dtype=torch.bool, device=dd.device)
+        keep[torch.arange(dd.shape[1], device=dd.device), idx.to(dd.device)] = False
+        return (dd * keep).sum(dim=(1, 2)) / keep.sum()
+
+    cross = dist(xf, yf)
+    cross_mean = cross.mean(dim=(1, 2)) if pair is None else mean_without(cross, pair)
+    within_x = mean_without(dist(xf, xf), torch.arange(xf.shape[1]))
+    within_y = mean_without(dist(yf, yf), torch.arange(yf.shape[1]))
+    return 2 * cross_mean - within_x - within_y
 
 
 @torch.no_grad()
@@ -311,7 +417,7 @@ def evaluate(d: Distilled, frames, robot: int, samples: int, batch: int = 8, mem
         kv_s, valid_s, pos0_s, _ = d.prefix(imgs, ids, checkpoint=False)
         out = model.sample(kv_s, valid_s, pos0_s, eps, schedule, bias=d.exp_bias)
         o8, t8 = out[:, :, :8, :robot], target[:, :, :8, :robot]
-        acc["energy"].append(energy_distance(o8.float(), t8.float()).cpu())
+        acc["energy"].append(energy_distance(o8.float(), t8.float(), pair=torch.arange(samples)).cpu())
         acc["mse"].append((o8 - t8).pow(2).mean(dim=(1, 2, 3)).cpu())
         acc["mean_s"].append(o8.mean(1).cpu())
         acc["mean_t"].append(t8.mean(1).cpu())
@@ -354,7 +460,9 @@ def main() -> None:
                    help="comma-separated, one per --train directory (needed unless --targets online)")
     p.add_argument("--targets", default="cache", choices=("cache", "online"),
                    help="velocity objective: the teacher cache's trajectories (8 fixed noises per clean frame), or "
-                        "the teacher's euler10 trajectories from fresh noise on each step's frames (after --augment)")
+                        "the teacher's euler10 trajectories from fresh noise on each step's frames (after --augment); "
+                        "endpoint objective: the cache's noises and samples, or --teacher-samples fresh noises per "
+                        "frame and the teacher's euler10 samples from them")
     p.add_argument("--augment", type=float, default=0.0,
                    help="share of frames augmented as openpi trains pi0.5 (exterior camera: 95%% crop, resize, "
                         "rotation within 5 degrees; every camera: brightness, contrast, saturation); needs "
@@ -362,9 +470,25 @@ def main() -> None:
     p.add_argument("--on-policy", type=float, default=0.0,
                    help="--targets online: share of each frame's samples whose points follow the trained model's "
                         "own euler10 trajectory (no gradient through it); the targets stay the teacher's velocity")
+    p.add_argument("--teacher-samples", type=int, default=8,
+                   help="--objective endpoint --targets online: fresh noises per frame (the cache holds 8); the model "
+                        "starts from --samples of them, and the energy term compares with the teacher's samples "
+                        "from all of them")
     p.add_argument("--dev", default=str(ROOT / "data/droid101_dev.npz"))
     p.add_argument("--tokens", default="all", choices=("all", "pool2"))
+    p.add_argument("--vit-drop", default="none",
+                   help="vitdrop=A:B under training: SigLIP layers A..B-1 do not run (pi05_vllm/lossy.py; with "
+                        "--patches all and no --merge-vit)")
+    p.add_argument("--vit-par", default="none",
+                   help="vitpar=A:K under training: SigLIP layers from A on run side by side in groups of K "
+                        "(pi05_vllm/lossy.py; not with --vit-drop, --patches letterbox or --merge-vit)")
+    p.add_argument("--patches", default="all", choices=("all", "letterbox"),
+                   help="patches=letterbox under training: SigLIP sees the 160 content patches per camera (not with "
+                        "--tokens pool2 or --merge-vit)")
     p.add_argument("--skip", type=int, default=0, help="depth=skip:N under training")
+    p.add_argument("--kv-only", default="none", metavar="A.B.C",
+                   help="depth=kv:A.B.C under training: these Gemma layers only project K/V (pi05_vllm/lossy.py; "
+                        "instead of --skip, --mode lora)")
     p.add_argument("--merge-vit", type=int, default=None,
                    help="merge=vit:K under training (needs --tokens pool2): SigLIP averages 2x2 patches before its "
                         "layer K (the trained model's own index)")
@@ -396,6 +520,9 @@ def main() -> None:
     p.add_argument("--prop", default="none", choices=("none", "prefix", "expert", "both"),
                    help="lever prop (with --tokens pool2): +log 4 on the pooled image tokens' attention logits in "
                         "Gemma (prefix), in the expert (expert) or both; deploy with prop=<the same>")
+    p.add_argument("--init-adapter", default="",
+                   help="--mode lora: start from another run's adapter.pt (same towers and rank) with a fresh step count, "
+                        "schedule and optimizer; --resume continues that run's schedule instead")
     p.add_argument("--resume", default=None,
                    help="continue from a student.pt (--mode student, same layers and pruning) or adapter.pt (--mode "
                         "lora, same targets and rank) this trainer saved: its weights replace the initial ones, and "
@@ -410,6 +537,10 @@ def main() -> None:
     p.add_argument("--steps", type=int, default=100000)
     p.add_argument("--lr", type=float, default=None, help="default 2e-4 (lora), 3e-5 (student)")
     p.add_argument("--weight-decay", type=float, default=0.0)
+    p.add_argument("--ema", type=float, default=0.0,
+                   help="decay of an exponential moving average of the trained weights (0: off; 0.999). The average is "
+                        "what dev evaluation (event eval) and --export use; the raw weights are scored beside it "
+                        "(event eval_raw) and training continues from them")
     p.add_argument("--eval-every", type=int, default=2000)
     p.add_argument("--eval-frames", type=int, default=128)
     p.add_argument("--eval-samples", type=int, default=16)
@@ -425,19 +556,39 @@ def main() -> None:
         args.lr = 2e-4 if args.mode == "lora" else 3e-5
     if not 1 <= args.passes <= 4:
         raise SystemExit("--passes must be 1..4")
+    if args.kv_only != "none":
+        from pi05_vllm.lossy import LossyConfig
+
+        if args.skip or args.mode != "lora":
+            raise SystemExit("--kv-only needs --mode lora and replaces --skip (skip:1 is --kv-only 16)")
+        try:
+            LossyConfig.parse(f"depth=kv:{args.kv_only}")
+        except ValueError as e:
+            raise SystemExit(f"--kv-only: {e}") from None
     if args.energy_weight > 0 and args.objective != "endpoint":
         raise SystemExit("--energy-weight needs --objective endpoint")
     if args.prop != "none" and args.tokens != "pool2":
         raise SystemExit("--prop needs --tokens pool2 (it biases the pooled image tokens)")
     if args.merge_vit is not None and args.tokens != "pool2":
         raise SystemExit("--merge-vit needs --tokens pool2 (its tokens have pool2's layout)")
+    if args.vit_drop != "none" or args.vit_par != "none":
+        try:  # the levers' own checks (range, patches=all, no merge, not both)
+            LossyConfig.parse(f"vitdrop={args.vit_drop},vitpar={args.vit_par}"
+                              + (",patches=letterbox" if args.patches != "all" else "")
+                              + (f",tokens=pool2,merge=vit:{args.merge_vit}" if args.merge_vit is not None else ""))
+        except ValueError as e:
+            raise SystemExit(f"--vit-drop / --vit-par: {e}") from None
+    if args.patches != "all" and (args.tokens != "all" or args.merge_vit is not None):
+        raise SystemExit("--patches letterbox trains on all content tokens: not with --tokens pool2 or --merge-vit")
     if args.resume and args.mode not in ("student", "lora"):
         raise SystemExit("--resume supports --mode student and --mode lora")
     if args.export_only and not args.resume:
         raise SystemExit("--export-only needs --resume")
     if args.targets == "online":
-        if args.objective != "velocity":
-            raise SystemExit("--targets online needs --objective velocity")
+        if args.on_policy > 0 and args.objective != "velocity":
+            raise SystemExit("--on-policy needs --objective velocity")
+        if args.objective == "endpoint" and not 0 < args.samples <= args.teacher_samples:
+            raise SystemExit("--targets online --objective endpoint: --samples must be 1 to --teacher-samples")
         if args.cache_model and pathlib.Path(args.cache_model).resolve() != pathlib.Path(args.model).resolve():
             raise SystemExit("--targets online takes the targets from --model: it must be the original")
     elif args.augment > 0 or args.on_policy > 0:
@@ -475,17 +626,26 @@ def main() -> None:
     if args.ffn_keep and args.mode != "student":
         raise SystemExit("--ffn-keep needs --mode student (the pruned weights are trained)")
     d = Distilled(args, teacher, calib)
-    start_step, train_s0 = 0, 0.0
-    if args.resume and args.mode == "lora":  # saved adapters with the same targets and rank
-        st = torch.load(args.resume, map_location="cpu", weights_only=False)
+    start_step, train_s0, saved_avg = 0, 0.0, None
+    if args.init_adapter and (args.mode != "lora" or args.resume):
+        raise SystemExit("--init-adapter needs --mode lora and no --resume")
+    if (args.resume or args.init_adapter) and args.mode == "lora":  # saved adapters with the same targets and rank
+        src = args.resume or args.init_adapter
+        st = torch.load(src, map_location="cpu", weights_only=False)
         ab = st.get("lora", {}).get("ab", {})
-        if st.get("mode") != "lora" or st["lora"]["rank"] != d.lora.rank or set(ab) != set(d.lora.ab):
-            raise SystemExit(f"--resume {args.resume}: not adapters of this run's targets and rank {d.lora.rank}")
+        missing, extra = set(d.lora.ab) - set(ab), set(ab) - set(d.lora.ab)
+        if st.get("mode") != "lora" or st["lora"]["rank"] != d.lora.rank or missing or (args.resume and extra):
+            raise SystemExit(f"{src}: not adapters of this run's targets and rank {d.lora.rank}")
+        if extra:  # --init-adapter from a run with more full layers: the layers this run reduced have fewer linears
+            print(f"{src}: {len(extra)} adapters unused here, e.g. {sorted(extra)[0]}", flush=True)
         with torch.no_grad():
             for n, (a, b) in d.lora.ab.items():
                 a.copy_(ab[n][0].to(a.device, a.dtype))
                 b.copy_(ab[n][1].to(b.device, b.dtype))
-        start_step, train_s0 = int(st.get("step", 0)), float(st.get("train_s", 0.0))
+        if args.resume:
+            start_step, train_s0, saved_avg = int(st.get("step", 0)), float(st.get("train_s", 0.0)), st.get("ema")
+        else:
+            emit({"event": "init_adapter", "path": src, "its_step": int(st.get("step", 0))})
         del st
     elif args.resume:  # a saved student of this shape: its weights (bf16 as saved) become the fp32 masters
         st = torch.load(args.resume, map_location="cpu", weights_only=False)
@@ -499,7 +659,7 @@ def main() -> None:
         with torch.no_grad():
             for k, m in d.masters.items():
                 m.copy_(st["weights"][k].to(m.device, m.dtype))
-        start_step, train_s0 = int(st.get("step", 0)), float(st.get("train_s", 0.0))
+        start_step, train_s0, saved_avg = int(st.get("step", 0)), float(st.get("train_s", 0.0)), st.get("ema")
         del st
     feat = args.mode == "student" and (args.kv_weight > 0 or args.tok_weight > 0)
     emit({"event": "start", "mode": args.mode, "train_frames": len(data), "dev_frames": len(dev),
@@ -508,6 +668,9 @@ def main() -> None:
                                          collate_fn=collate, drop_last=True, persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers > 0 else None)
     params = d.parameters()
+    ema = WeightAverage(params, args.ema) if args.ema > 0 else None
+    if ema is not None and saved_avg is not None:
+        ema.load_state_dict(saved_avg)
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=args.weight_decay, betas=(0.9, 0.95))
     clock = {"start": None}
 
@@ -532,13 +695,18 @@ def main() -> None:
         ref["model"] = Pi05Torch(args.cache_model, device=args.device, dtype=getattr(torch, args.dtype))
 
     def run_eval(step):
-        r = evaluate(d, dev, robot, args.eval_samples, memo=memo, schedule=flow.name, ref=ref["model"])
-        emit({"event": "eval", "step": step, **r})
+        score = lambda: evaluate(d, dev, robot, args.eval_samples, memo=memo, schedule=flow.name,  # noqa: E731
+                                 ref=ref["model"])
+        if ema is not None and step > start_step:
+            emit({"event": "eval_raw", "step": step, **score()})
+        with ema.applied() if ema is not None else contextlib.nullcontext():
+            emit({"event": "eval", "step": step, **score()})
 
     def save(step):  # atomic: a probe may read the checkpoint while training goes on
         path = out / ("adapter.pt" if args.mode == "lora" else "student.pt")
         torch.save({**d.state(), "args": vars(args), "step": step, "teacher": args.model,
-                    "train_s": time.time() - t_start}, path.with_name(path.name + ".tmp"))
+                    "train_s": time.time() - t_start, **({"ema": ema.state_dict()} if ema is not None else {})},
+                   path.with_name(path.name + ".tmp"))
         os.replace(path.with_name(path.name + ".tmp"), path)
 
     run_eval(start_step)
@@ -572,18 +740,24 @@ def main() -> None:
                                                        teacher.device)
                 v_s = d.model.velocity(kv, valid, pos0, x_sel, t_sel, bias=d.exp_bias)
                 loss_v = weighted_mse(v_s, v_t, robot)
-            else:  # endpoint: K Euler passes from the cached noises onto the teacher's 10-step samples
-                pts, _, fin = cache.trajectory([m["n"] for m in metas])
-                pick = torch.randperm(cache.samples)[: args.samples]
-                x = pts[:, pick, 0].to(teacher.device, non_blocking=True)
-                x0_t = fin[:, pick].to(teacher.device, non_blocking=True)
+            else:  # endpoint: K Euler passes from the teacher's noises onto its 10-step samples from them
+                if args.targets == "online":  # fresh noises; the energy term sees all --teacher-samples of them
+                    x, fin = online_endpoints(d, tf, b, args.teacher_samples)
+                    pick = torch.arange(args.samples)
+                    x, x0_t = x[:, pick], fin[:, pick]
+                else:
+                    pts, _, fin = cache.trajectory([m["n"] for m in metas])
+                    pick = torch.randperm(cache.samples)[: args.samples]
+                    x = pts[:, pick, 0].to(teacher.device, non_blocking=True)
+                    x0_t = fin[:, pick].to(teacher.device, non_blocking=True)
                 for tk, hk in zip(flow.times, flow.steps):
                     x = x + hk * d.model.velocity(kv, valid, pos0, x, torch.full(x.shape[:2], tk, device=x.device),
                                                   bias=d.exp_bias)
                 loss_v = weighted_mse(x, x0_t, robot)
                 if args.energy_weight > 0:  # against all of the frame's cached teacher samples
                     y = fin.to(teacher.device, non_blocking=True)
-                    loss_e = energy_distance(x[:, :, :8, :robot].float(), y[:, :, :8, :robot].float()).mean()
+                    loss_e = energy_distance(x[:, :, :8, :robot].float(), y[:, :, :8, :robot].float(),
+                                             pair=pick).mean()
             loss_kv, loss_tok = zero, zero
             if feat:
                 kv_t, valid_t, ni_t, same_rows, tok_ref = tf[:5]
@@ -606,6 +780,8 @@ def main() -> None:
             gn = torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
             sched.step()
+            if ema is not None:
+                ema.update()
             step += 1
             seen += b
             if step % 50 == 0 or step <= 2:
@@ -624,15 +800,22 @@ def main() -> None:
           "max_mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if torch.cuda.is_available() else None})
     if args.export:
         lev = [f"tokens={args.tokens}"] if args.tokens != "all" else []
+        lev += [f"patches={args.patches}"] if args.patches != "all" else []
+        lev += [f"vitdrop={args.vit_drop}"] if args.vit_drop != "none" else []
+        lev += [f"vitpar={args.vit_par}"] if args.vit_par != "none" else []
         lev += [f"merge=vit:{args.merge_vit}"] if args.merge_vit is not None else []
         lev += [f"prop={args.prop}"] if args.prop != "none" else []
         lev += [f"depth=skip:{args.skip}"] if args.skip else []
+        lev += [f"depth=kv:{args.kv_only}"] if args.kv_only != "none" else []
         lev += [f"schedule=euler{args.passes}"] if args.objective == "endpoint" else []
-        d.export(args.export, {"run": str(out), "step": step, "tokens": args.tokens, "skip": args.skip,
-                               "merge_vit": args.merge_vit, "prop": args.prop, "objective": args.objective,
-                               "passes": args.passes if args.objective == "endpoint" else None,
-                               "energy_weight": args.energy_weight, "mode": args.mode,
-                               "levers": ",".join(lev)})  # the LossyConfig it was trained for
+        with ema.applied() if ema is not None else contextlib.nullcontext():  # --ema: the averaged weights
+            d.export(args.export, {"run": str(out), "step": step, "tokens": args.tokens, "patches": args.patches,
+                                   "vitdrop": args.vit_drop, "vitpar": args.vit_par,
+                                   "skip": args.skip, "kv_only": args.kv_only,
+                                   "merge_vit": args.merge_vit, "prop": args.prop, "objective": args.objective,
+                                   "passes": args.passes if args.objective == "endpoint" else None,
+                                   "energy_weight": args.energy_weight, "mode": args.mode, "ema": args.ema,
+                                   "levers": ",".join(lev)})  # the LossyConfig it was trained for
         emit({"event": "export", "dir": args.export})
 
 
