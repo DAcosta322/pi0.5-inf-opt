@@ -1,0 +1,91 @@
+{
+ "args": {
+  "mode": "edge",
+  "preset": "a17",
+  "model": "checkpoints/a14_s2",
+  "lossy": "weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h,head_dtype=bf16",
+  "stream": "/root/pi0.5/data/droid100_stream.npz",
+  "small": "checkpoints/i7",
+  "frames": "97",
+  "every": "8",
+  "pace_s": "0.2",
+  "latency_frames": "200",
+  "tol_derivative": "0.01",
+  "min_share": "0.8",
+  "latency_every": "1",
+  "tol": "0.001",
+  "port": "8123",
+  "timeout_s": "1800.0",
+  "seed": "0",
+  "out": "results/j1_eval/e2e_rtx_a17.json",
+  "log_dir": "/root/pi0.5/results/logs"
+ },
+ "edge": {
+  "preset": "custom",
+  "model": "checkpoints/a14_s2",
+  "lossy": "weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h,head_dtype=bf16",
+  "frames": 97,
+  "shape": [
+   15,
+   8
+  ],
+  "max_abs_diff": 0.0,
+  "bitwise_equal": true,
+  "metadata": {
+   "server": "pi05_edge",
+   "engine": "edge",
+   "model": "checkpoints/a14_s2",
+   "action_horizon": 15,
+   "action_dim": 8,
+   "lossy": "weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h,head_dtype=bf16",
+   "lossy_digest": "ecd27f3bb326",
+   "arch_profile": {
+    "name": "sm120_rtx",
+    "cc": [
+     12,
+     0
+    ],
+    "supports_fp8": true,
+    "supports_nvfp4": true,
+    "supports_pdl": true,
+    "prefix_attn": "triton",
+    "vit_attn": "triton",
+    "vit_triton": true,
+    "vit_fc2_pad": true,
+    "splitk_expert": true,
+    "splitk_rope": true,
+    "l2_prefetch_ctas": 64,
+    "preferred_4bit": "nvfp4",
+    "fp8_provider": "cublas",
+    "tuned_file": "/root/pi0.5/results/profiles/sm120_rtx.json",
+    "legacy_step_file": "/root/pi0.5/results/tuned_step_attn.json",
+    "legacy_vit_file": "/root/pi0.5/results/tuned_vit3.json"
+   },
+   "weight_mb": 3577.2,
+   "quant_summary": {
+    "weights": "q1v_a14_s2",
+    "formats": {
+     "fp8_channel": 151
+    }
+   },
+   "wait_mode": "event"
+  },
+  "latency_at_15hz": {
+   "client_rtt_ms": {
+    "n": 200,
+    "p50": 9.714,
+    "p90": 10.332,
+    "p99": 10.632,
+    "max": 10.702
+   },
+   "server_infer_ms": {
+    "n": 200,
+    "p50": 8.931,
+    "p90": 9.233,
+    "p99": 9.334,
+    "max": 9.418
+   }
+  }
+ },
+ "pass": true
+}

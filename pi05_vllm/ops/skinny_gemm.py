@@ -790,6 +790,14 @@ def _splitk_workspace(device: torch.device, n: int, cfg: SkinnyConfig, gelu_mul:
     return _SPLITK_WS[key]
 
 
+def reset_splitk_locks() -> None:
+    """Zero every split-K arrival counter (safe error-recovery hook if a kernel aborts mid-grid)."""
+    for _, locks in _WORKSPACES.values():
+        locks.zero_()
+    for _, locks in _SPLITK_WS.values():
+        locks.zero_()
+
+
 def _unpack(w):
     """(data, scales or None, wfmt, k) of a bf16 weight or a packed SkinnyWeight."""
     if isinstance(w, torch.Tensor):

@@ -14,6 +14,8 @@ from pi05_vllm.ops.expert_attn import ExpertAttention, TritonExpertAttention, ex
 from pi05_vllm.ops.rope_stash import STASH_BLOCK, register_stash, rope_cos_sin, rope_reference, rope_stash  # noqa: E402
 
 DEV = torch.device("cuda")
+HAS_PDL = torch.cuda.get_device_capability() >= (9, 0)
+PDL_OPTS = (False, True) if HAS_PDL else (False,)
 NQ, D = 8, 256
 
 
@@ -275,7 +277,7 @@ def test_linear_rows_matches_reference(m, nk):
     ref = exact if on_triton else cublas
     off = lambda y: int((~torch.isclose(y.float(), ref, atol=2e-2, rtol=2e-2)).sum())  # noqa: E731
     blas = int((~torch.isclose(cublas, exact, atol=2e-2, rtol=2e-2)).sum())
-    for pdl in (False, True):
+    for pdl in PDL_OPTS:
         out = linear_rows(x, w, gelu_mul=geglu, pdl=pdl, prefetch=pdl)
         assert out.shape == (m, n)
         bad = off(out)
@@ -348,11 +350,11 @@ def test_skinny_splitk_matches_reference(wfmt, shape):
             static = torch.empty_like(out)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
-                skinny_splitk(x, packed, cfg, gelu_mul=gelu, pdl=True, out=static)
+                skinny_splitk(x, packed, cfg, gelu_mul=gelu, pdl=HAS_PDL, out=static)
             for _ in range(3):
                 static.zero_()
                 graph.replay()
-                assert torch.equal(static, out), f"{cfg} m={m}: graph replay with PDL differs"
+                assert torch.equal(static, out), f"{cfg} m={m}: graph replay differs"
 
 
 @pytest.mark.parametrize("wfmt", [0, 1, 2])
@@ -391,11 +393,11 @@ def test_skinny_splitk_rows_bitexact(wfmt, shape):
             static = torch.empty_like(out)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
-                skinny_splitk(x, packed, cfg, gelu_mul=gelu, pdl=True, out=static, block_m=bm)
+                skinny_splitk(x, packed, cfg, gelu_mul=gelu, pdl=HAS_PDL, out=static, block_m=bm)
             for _ in range(3):
                 static.zero_()
                 graph.replay()
-                assert torch.equal(static, out), f"{tag}: graph replay with PDL differs"
+                assert torch.equal(static, out), f"{tag}: graph replay differs"
 
 
 def _bf16_ulps(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
@@ -430,7 +432,7 @@ def test_skinny_splitk_rope_rows(wfmt):
         ref_stash = _stash(1, slots, "t-rope-rows-ref")
         q_ref, _ = rope_stash(skinny_splitk(x, w, cfg, block_m=bm), pos, cos, sin, "t-rope-rows-ref", 0, NQ, D)
         torch.cuda.synchronize()
-        for pdl in (False, True):
+        for pdl in PDL_OPTS:
             st = torch.full((slots, 2 * D), float("nan"), dtype=torch.bfloat16, device=DEV)
             rope = dict(positions=pos, cos=cos, sin=sin, slot_offset=None, kv=st, num_q_heads=NQ, head_dim=D)
             q = skinny_splitk(x, w_perm, cfg, pdl=pdl, rope=rope, block_m=bm)
@@ -449,10 +451,10 @@ def test_skinny_splitk_rope_rows(wfmt):
                 for i in range(0, m, 15)])
             torch.cuda.synchronize()
             report[-1] += f"; 16-row blocks equal: q {torch.equal(q16, q)}, stash {torch.equal(st16[:m], st[:m])}"
-            if pdl:
+            if pdl == HAS_PDL:
                 g = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(g):
-                    q_g = skinny_splitk(x, w_perm, cfg, pdl=True, rope=rope, block_m=bm)
+                    q_g = skinny_splitk(x, w_perm, cfg, pdl=HAS_PDL, rope=rope, block_m=bm)
                 for _ in range(2):
                     st[:m] = 0
                     g.replay()
@@ -480,7 +482,7 @@ def test_expert_attention_preload_bitexact(prefix_len):
         base.set_prefix_len(p_dev)
         expect = base(q, kv).clone()
         torch.testing.assert_close(expect.float(), ref.float(), atol=2e-2, rtol=2e-2)
-        for pdl in (False, True):
+        for pdl in PDL_OPTS:
             pre = TritonExpertAttention(num_slots=slots, horizon=h, num_heads=NQ, head_dim=D, device=DEV, config=cfg,
                                         pdl=pdl, preload=True)
             pre.set_prefix_len(p_dev)
@@ -512,6 +514,8 @@ def test_expert_attention_variants_bitexact(prefix_len):
     ref = expert_attention_reference(q, kv, prefix_len + h, NQ, D)
     variants = ((False, True, 2, False), (True, True, 2, False), (True, True, 3, False), (True, False, 1, True),
                 (True, True, 2, True), (False, False, 1, True))  # pdl, preload, pre_blocks, coop
+    if not HAS_PDL:
+        variants = tuple(v for v in variants if not v[0])
     for cfg in (AttnConfig(16, 64, 8, 8, 2), AttnConfig(16, 32, 4, 4, 3), AttnConfig(32, 64, 16, 8, 1),
                 AttnConfig(16, 32, 20, 4, 1)):
         for balanced in (False, True):
@@ -566,7 +570,7 @@ def test_prefix_attention_triton_configs(prefix_len):
                      (AttnConfig(64, 64, 3, 8, 1), True), (AttnConfig(128, 32, 4, 8, 1), False),
                      (AttnConfig(32, 64, 4, 4, 1), True)):
         att = PrefixAttention(max_tokens=t, num_heads=heads, head_dim=d, device=DEV, backend="triton", config=cfg,
-                              pdl=True, balanced=bal)
+                              pdl=HAS_PDL, balanced=bal)
         eager = att(q, kv, seqlen)
         e = float((eager.float()[:prefix_len] - ref).norm() / ref.norm())
         assert e <= 1.1 * e_fa + 1e-4, (cfg, bal, e, e_fa)
@@ -781,7 +785,7 @@ def test_skinny_splitk_rope_bitexact(wfmt):
         ref_stash = _stash(1, slots, "t-rope-ref")
         qkv = skinny_splitk(x, w, cfg)
         q_ref, _ = rope_stash(qkv, pos, cos, sin, "t-rope-ref", 0, NQ, D, slot_offset=off)
-        for pdl in (False, True):
+        for pdl in PDL_OPTS:
             st = torch.full((slots, 2 * D), float("nan"), dtype=torch.bfloat16, device=DEV)
             rope = dict(positions=pos, cos=cos, sin=sin, slot_offset=off, kv=st, num_q_heads=NQ, head_dim=D)
             q = skinny_splitk(x, w_perm, cfg, pdl=pdl, rope=rope)
@@ -789,10 +793,10 @@ def test_skinny_splitk_rope_bitexact(wfmt):
             assert torch.equal(q, q_ref), (cfg, pdl)
             assert torch.equal(st[p : p + m], ref_stash[0, p : p + m]), (cfg, pdl)
             assert torch.isnan(st[:p].float()).all() and torch.isnan(st[p + m :].float()).all()
-            if pdl:  # captured and replayed twice: same results, locks reset
+            if pdl == HAS_PDL:  # captured and replayed twice: same results, locks reset
                 g = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(g):
-                    q_g = skinny_splitk(x, w_perm, cfg, pdl=True, rope=rope)
+                    q_g = skinny_splitk(x, w_perm, cfg, pdl=HAS_PDL, rope=rope)
                 for _ in range(2):
                     st[p : p + m] = 0
                     g.replay()

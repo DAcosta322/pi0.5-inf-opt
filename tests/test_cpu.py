@@ -701,7 +701,7 @@ def test_quant_formats_and_gptq():
     g = torch.Generator().manual_seed(0)
     w = torch.randn(256, 512, generator=g)
     expect = {"fp8_channel": (0.01, 0.05), "mxfp8": (0.01, 0.05), "nvfp4": (0.05, 0.16), "mxfp4": (0.06, 0.2),
-              "int4_g128": (0.05, 0.16)}
+              "int4_g128": (0.05, 0.16), "lin4": (0.03, 0.16)}
     for fmt in FORMATS:
         codes, scales = encode(w, fmt)
         q = decode(codes, scales, fmt, dtype=torch.float32)
@@ -3066,3 +3066,387 @@ def test_derivative_policy_parts():
     d[1] *= 0.01
     c = capped(d, sd, cap=4.0)
     assert np.isclose(np.sqrt(((c[0, :8] / sd) ** 2).sum()), 4.0) and np.array_equal(c[1], d[1]) and np.allclose(c[0, 9], c[0, 0])
+
+
+# ------------------------------------------------------------------ the fixes of 2026-12-19 (derivative policy opt-in, A17 default)
+def test_derivative_stale_rule():
+    """A prep serves only the call on the next frame number, captured after it and at most 1.5 periods later."""
+    from pi05_vllm.derivative_rules import PERIOD, stale
+
+    t = 0.0
+    assert not stale(5, t, 6, t + PERIOD) and not stale(5, t, 6, t + 1.45 * PERIOD)
+    assert stale(5, t, 6, t + 1.55 * PERIOD)  # the camera stalled
+    assert stale(5, t, 7, t + 2 * PERIOD)  # a dropped frame: the derivative would be two frames old
+    assert stale(5, t, 5, t) and stale(5, t, 4, t - PERIOD)  # the prep's own frame again; out of order
+    assert stale(5, t, 6, t) and stale(5, t, 6, t - PERIOD)  # captured with or before the prep's frame
+    assert stale(None, None, 6, t) and stale(5, t, None, t) and stale(5, t, 6, None) and stale(5, None, 6, t)
+    assert stale(5, t, 6, float("nan")) and stale(5, float("nan"), 6, t) and stale(5, t, 6, float("inf"))
+    assert not stale(5, t, 6, t + 1 / 30, period=1 / 30) and stale(5, t, 6, t + PERIOD, period=1 / 30)  # a 30 Hz camera
+
+
+def test_prep_clock_deadline_rule():
+    """A prepare starts only if it ends, at its median plus the margin, before the next frame; a fallback before it does not stop it."""
+    from pi05_vllm.derivative_rules import PERIOD, PrepClock
+
+    c = PrepClock(PERIOD, margin_s=0.002)
+    assert c.median == float("inf") and not c.may_start(0.0, 0.0)  # never measured: the strict lane serves
+    for _ in range(9):
+        c.record(0.0544)  # the RTX PRO 6000's median prepare
+    assert abs(c.median - 0.0544) < 1e-12
+    assert c.may_start(0.0102, 0.0) and not c.may_start(0.0104, 0.0)  # up to 10.3 ms after the frame arrived
+    assert c.may_start(0.0100, 0.0)  # after a call that fell back to A17 (8.4 to 10 ms)
+    assert not c.may_start(5.0102, 5.0 - 0.001)  # measured from the frame's arrival, not from now
+    w = PrepClock(PERIOD, 0.002, window=3, seed=[1.0, 1.0, 1.0])
+    for x in (0.01, 0.01):
+        w.record(x)
+    assert w.median == 0.01 and len(w.times) == 3  # the window keeps the last measurements
+    slow = PrepClock(PERIOD, 0.002, seed=[0.08])  # a slower GPU: no prepare fits, every call goes to the strict lane
+    assert not slow.may_start(0.0, 0.0) and not slow.may_start(0.0, 0.0) and slow.last == "skip"  # never forced
+    # the window's 10th percentile, not its median: 12 prepares on a busy GPU and 12 run seldom (job clock: 53.7 and 56.7 ms p50)
+    mixed = PrepClock(PERIOD, 0.002, seed=[0.054] * 12 + [0.0567] * 12)
+    assert mixed.median > 0.0553 and mixed.expected == 0.054
+    assert mixed.may_start(0.0105, 0.0) and mixed.last == "fits"  # the prepare after a fallback answered 10.5 ms after its frame arrived
+    # after a deadline skip, the next prepare runs if one started on its frame's arrival would fit; then the rule applies again
+    stale = PrepClock(PERIOD, 0.002, seed=[0.0567] * 64)  # only seldom prepares measured: 8.0 ms after arrival at most
+    assert not stale.may_start(0.0090, 0.0) and stale.last == "skip"
+    assert stale.may_start(0.0757, 0.0667) and stale.last == "forced"
+    stale.record(0.0567)  # the forced prepare ran seldom-slow too
+    assert not stale.may_start(0.1424, 0.1334) and stale.last == "skip"  # skipped and forced alternate while the window stays slow
+    for _ in range(7):
+        stale.record(0.0537)  # prepares on a busy GPU: 7 of 64 bring the 10th percentile down (32 for the median)
+    assert stale.expected == 0.0537 and stale.may_start(0.0090, 0.0) and stale.last == "fits"
+
+
+def test_scene_stat():
+    import numpy as np
+
+    from pi05_vllm.derivative_rules import scene_stat
+
+    dh, h = np.zeros(512), np.ones(512)
+    dh[3] = 0.9  # one patch of camera 0
+    dh[256 + 10: 256 + 18] = 0.5  # eight patches of camera 1
+    assert scene_stat(dh, h, "max") == 0.9
+    assert np.isclose(scene_stat(dh, h, "top8"), 0.5) and np.isclose(scene_stat(dh, h, "mean"), 4.0 / 256)
+    h[3] = 0.0  # a zero norm is floored, not a division by zero
+    assert np.isfinite(scene_stat(dh, h, "max"))
+    with pytest.raises(ValueError):
+        scene_stat(dh, h, "median")
+
+
+def test_fast_sharpness_equals_the_reference():
+    """pi05_vllm/change.py's compiled check gives exactly the reference's values (all 628 dev frames were checked once, 2026-12-19)."""
+    import numpy as np
+
+    from pi05_vllm import change
+
+    rng = np.random.default_rng(0)
+    box = np.zeros((224, 224, 3), np.uint8)
+    box[49:175] = rng.integers(0, 256, (126, 224, 3), dtype=np.uint8)
+    dot = np.zeros((224, 224, 3), np.uint8)
+    dot[100, 7] = 3
+    wide = rng.integers(0, 256, (224, 448, 3), dtype=np.uint8)
+    cases = [rng.integers(0, 256, (224, 224, 3), dtype=np.uint8), box, dot, np.zeros((224, 224, 3), np.uint8),
+             rng.integers(0, 256, (3, 3, 3), dtype=np.uint8), rng.integers(0, 256, (2, 5, 3), dtype=np.uint8), wide[:, ::2],
+             rng.integers(0, 256, (224, 224, 3)).astype(np.float32)]
+    for x in cases:
+        assert change.content_rows(x) == change.content_rows_reference(x)
+        for rows in (None, [change.content_rows_reference(x)], [(0, x.shape[0])]):
+            assert np.array_equal(change.sharpness([x], rows), change.sharpness_reference([x], rows)), (x.shape, x.dtype, rows)
+    pair = np.stack([box, cases[0]])
+    assert np.array_equal(change.sharpness(pair), change.sharpness_reference(pair))
+
+
+def test_paste_is_deterministic_and_changes_one_camera():
+    import numpy as np
+
+    from pi05_vllm.perturb import CAMERA_KEYS, KINDS, SCENE_KINDS, paste_observation
+
+    assert "paste" in SCENE_KINDS and "paste" not in KINDS  # the six gate kinds stay as they were
+    rng = np.random.default_rng(0)
+    obs = {k: rng.integers(0, 256, (224, 224, 3), dtype=np.uint8) for k in CAMERA_KEYS}
+    donor = {k: rng.integers(0, 256, (224, 224, 3), dtype=np.uint8) for k in CAMERA_KEYS}
+    a, b = paste_observation(obs, donor, 7), paste_observation(obs, donor, 7)
+    assert all(np.array_equal(a[k], b[k]) for k in CAMERA_KEYS)
+    changed = [k for k in CAMERA_KEYS if not np.array_equal(a[k], obs[k])]
+    assert len(changed) == 1
+    diff = np.argwhere((a[changed[0]] != obs[changed[0]]).any(-1))
+    (y0, x0), (y1, x1) = diff.min(0), diff.max(0)
+    assert y1 - y0 + 1 <= 224 // 3 and x1 - x0 + 1 <= 224 // 4 and len(diff) > 0.9 * (224 // 3) * (224 // 4)
+    assert any(not all(np.array_equal(paste_observation(obs, donor, s)[k], a[k]) for k in CAMERA_KEYS) for s in range(8, 12))
+    with pytest.raises(ValueError):
+        paste_observation(obs, {k: v[:100] for k, v in donor.items()}, 7)
+
+
+def _fake_derivative_lane(calls: list):
+    """A DerivativeLane without a GPU: prepare() and call() replaced, everything call_or_full() decides with kept."""
+    import time
+
+    import numpy as np
+
+    from pi05_vllm import change
+    from pi05_vllm.derivative_lane import DerivativeLane
+
+    lane = object.__new__(DerivativeLane)
+    lane.invalidate()
+    lane.captured, lane.size_next, lane.dh_next = 0, 0.5, 0.1
+
+    def prepare(images, ids, s_old, s_pred, noise, *, seq=None, t_capture=None, key=None):
+        calls.append(("prepare", seq))
+        lane.sharp_old = change.sharpness(images)
+        lane.prep_seq, lane.prep_t, lane.prep_key, lane.prepared_at = seq, t_capture, key, time.perf_counter()
+
+    def call(images, s_new, check=False):
+        calls.append(("call", None))
+        lane.size, lane.dh, lane.h1n = lane.size_next, np.full(512, lane.dh_next), np.ones(512)
+        if check:
+            lane.moved = lane.change_of(images)
+        return np.full((8, 8), 1.0)
+
+    lane.prepare, lane.call = prepare, call
+    return lane
+
+
+class _FakeStrict:
+    device = "cpu"
+
+    def __init__(self, calls):
+        self.calls = calls
+
+    def infer(self, images, ids, noise=None):
+        import numpy as np
+
+        self.calls.append(("strict", None))
+        return np.full((15, 32), 2.0)
+
+
+def test_derivative_lane_call_or_full_order():
+    """Stale and prompt first; then the call, with the image change measured beside it, and change, size and scene decided after it (fix
+    4A, the change decided before the call, was reverted on 2026-12-19)."""
+    import numpy as np
+
+    from pi05_vllm.derivative_rules import PERIOD
+
+    calls = []
+    lane, strict = _fake_derivative_lane(calls), _FakeStrict(calls)
+    rng = np.random.default_rng(0)
+    x = rng.integers(0, 256, (2, 224, 224, 3), dtype=np.uint8)
+    dark = (x // 3).astype(np.uint8)  # sharpness falls by about 3x: an image change
+
+    def go(images=x, seq=6, t=PERIOD, key="p", **kw):
+        calls.clear()
+        out, why = lane.call_or_full(images, None, None, None, strict, 0.05, 1.85, seq=seq, t_capture=t, key=key, **kw)
+        return float(out[0, 0]), why, [c[0] for c in calls]
+
+    assert go() == (2.0, "age", ["strict"])  # never prepared
+    lane.prepare(x, None, None, None, None, seq=5, t_capture=0.0, key="p")
+    assert go() == (1.0, "", ["call"])
+    assert go(key="q") == (2.0, "prompt", ["strict"])
+    assert go(seq=7, t=2 * PERIOD) == (2.0, "age", ["strict"])
+    assert go(seq=7, t=2 * PERIOD, key="q") == (2.0, "age", ["strict"])  # another frame: "age" whatever the prompt
+    assert go(images=dark) == (2.0, "change", ["call", "strict"]) and lane.moved > 0.05
+    lane.size_next = 2.0
+    assert go(images=dark)[1] == "change"  # the change before the size, as the scorer counts them
+    lane.size_next = 0.5
+    lane.size_next = 2.0
+    assert go() == (2.0, "size", ["call", "strict"])
+    lane.size_next = 0.5
+    assert go(max_scene=0.05) == (2.0, "scene", ["call", "strict"]) and np.isclose(lane.scene, 0.1)
+    assert go(max_scene=0.2) == (1.0, "", ["call"])
+    assert go(seq=None, t=None)[1] == ""  # no frame number: the old wall-clock rule (0.1 s since prepare ended)
+    lane.prepared_at -= 1.0
+    assert go(seq=None, t=None)[1] == "age"
+    lane.invalidate()
+    assert go()[1] == "age"
+
+
+def _fake_engine(calls, lane):
+    import types
+
+    import numpy as np
+
+    e = types.SimpleNamespace(lane=lane, strict=_FakeStrict(calls), max_change=0.05, max_size=1.85, max_scene=float("inf"), scene="max")
+    e.strict_policy = types.SimpleNamespace(infer=lambda obs: np.full((15, 8), 3.0))
+    e.strict_ids = e.ids = lambda prompt, state: [len(prompt)]
+    e.norm = lambda s: np.asarray(s, np.float32)
+    e.noise = lambda n: np.zeros((15, 32), np.float32) if n is None else n
+    e.robot = lambda actions, strict=False: np.asarray(actions)[:8, :8]
+    e.warm_prompt = lambda prompt: 0
+    return e
+
+
+def test_stream_protocol_round_trip_and_service():
+    """StreamClient.send() through the wire format and frame_from_message() into DerivativeService (a fake engine on the CPU), replies back."""
+    import queue
+    import time
+
+    import numpy as np
+
+    from pi05_vllm import msgpack_numpy
+    from pi05_vllm.derivative_rules import PERIOD
+    from pi05_vllm.derivative_serve import DerivativeService, frame_from_message
+    from pi05_vllm.samples import droid_observation
+    from pi05_vllm.stream_client import StreamClient
+
+    calls = []
+    lane = _fake_derivative_lane(calls)
+    service = DerivativeService(_fake_engine(calls, lane), prep_seed=[0.001])
+    packer = msgpack_numpy.Packer()
+
+    class Loop:  # the websocket and the server's handler (scripts/serve_openpi_ws.py, DerivativePolicy.handle) in one
+        def __init__(self):
+            self.replies, self.frames = queue.Queue(), []
+
+        def send(self, b):
+            fr = frame_from_message(msgpack_numpy.unpackb(b), time.perf_counter())
+            fr.reply = lambda r: self.replies.put(packer.pack(r))
+            self.frames.append(fr)
+            service.submit(fr)
+
+        def recv(self):
+            return self.replies.get(timeout=30)
+
+    def wait(key):
+        for _ in range(500):
+            if service.stats[key]:
+                return
+            time.sleep(0.01)
+
+    client = object.__new__(StreamClient)
+    client.ws, client.packer, client.every, client.seq = Loop(), msgpack_numpy.Packer(), 8, 0
+    assert [client.schedule(s) for s in (0, 6, 7, 8)] == [(True, False), (False, False), (False, True), (True, False)]
+    client.every = 1
+    assert client.schedule(3) == (True, True)
+
+    obs = droid_observation(0)
+    assert client.send(obs, answer=False, prepare=False, t_capture=0.0) is None
+    fr = client.ws.frames[-1]
+    assert fr.images is None and fr.seq == 0 and fr.prompt == obs["prompt"] and fr.state.shape == (8,)  # no images on the wire
+    assert np.allclose(fr.state[:7], obs["observation/joint_position"])
+    assert fr.state[7] == np.asarray(obs["observation/gripper_position"]).item()
+    noise = np.random.default_rng(1).standard_normal((15, 32)).astype(np.float32)
+    client.send(obs, answer=False, prepare=True, t_capture=PERIOD, noise=noise)
+    fr = client.ws.frames[-1]
+    assert fr.seq == 1 and fr.images.shape == (2, 224, 224, 3) and fr.images.dtype == np.uint8 and np.array_equal(fr.noise, noise)
+    wait("prepared")
+    assert service.stats["prepared"] == 1 and lane.prep_seq == 1 and lane.prep_t == PERIOD
+    rep = client.send(obs, answer=True, prepare=False, t_capture=2 * PERIOD)
+    assert rep["why"] == "" and rep["seq"] == 2 and rep["actions"].shape == (8, 8) and float(rep["actions"][0, 0]) == 1.0
+    assert set(rep["server_timing"]) == {"wait_ms", "call_ms", "total_ms"}
+    rep = client.send(obs, answer=True, prepare=False, t_capture=3 * PERIOD)
+    assert rep["why"] == "age" and float(rep["actions"][0, 0]) == 2.0  # a prep serves only the frame after its own
+    client.send(obs, answer=False, prepare=True, t_capture=5 * PERIOD, seq=5)  # frame 4 never came: no state to predict from
+    wait("prep_skipped_history")
+    assert service.stats["prep_skipped_history"] == 1 and service.stats["prepared"] == 1
+    service.clock.times.extend([10.0] * 64)  # a prepare that cannot end before the next frame
+    client.send(obs, answer=False, prepare=True, t_capture=6 * PERIOD)
+    wait("prep_skipped_deadline")
+    assert service.stats["prep_skipped_deadline"] == 1 and service.stats["prepared"] == 1
+    rep = client.send(obs, answer=True, prepare=False, t_capture=7 * PERIOD)
+    assert rep["why"] == "age"  # the skipped prep's frame: the strict lane answers
+    service.close()
+    assert service.error is None and service.stats["errors"] == 0 and service.stats["answer_age"] == 2
+
+
+def test_roofline_counts_a_small_checkpoint(tmp_path):
+    """bench/roofline.py: the config's shapes against the safetensors headers, and the floors of a hand-counted lane."""
+    import importlib.util
+    import json
+
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    spec = importlib.util.spec_from_file_location("roofline", ROOT / "bench/roofline.py")
+    rl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rl)
+    v = {"hidden_size": 8, "intermediate_size": 16, "num_attention_heads": 2, "num_hidden_layers": 2, "image_size": 28, "patch_size": 14}
+    p = {"hidden_size": 16, "intermediate_size": 32, "head_dim": 4, "num_attention_heads": 2, "num_key_value_heads": 1, "num_hidden_layers": 3}
+    e = {"hidden_size": 8, "intermediate_size": 16, "head_dim": 4, "num_attention_heads": 2, "num_key_value_heads": 1}
+    (tmp_path / "config.json").write_text(json.dumps({"vision_config": v, "text_config": p, "action_expert_config": e, "action_horizon": 3,
+                                                      "action_dim": 4, "num_images": 2}))
+    w = {}
+    for i in range(2):
+        pre = f"vision_tower.vision_model.encoder.layers.{i}."
+        w |= {pre + f"self_attn.{n}_proj.weight": np.zeros((8, 8), np.float32) for n in ("q", "k", "v", "out")}
+        w |= {pre + "mlp.fc1.weight": np.zeros((16, 8), np.float32), pre + "mlp.fc2.weight": np.zeros((8, 16), np.float32),
+              pre + "mlp.fc1.bias": np.zeros(16, np.float32)}
+    for name, d, f in (("prefix_lm", 16, 32), ("expert", 8, 16)):
+        for i in range(3):
+            pre = f"{name}.layers.{i}."
+            w |= {pre + "self_attn.q_proj.weight": np.zeros((8, d), np.float32), pre + "self_attn.k_proj.weight": np.zeros((4, d), np.float32),
+                  pre + "self_attn.v_proj.weight": np.zeros((4, d), np.float32), pre + "self_attn.o_proj.weight": np.zeros((d, 8), np.float32)}
+            w |= {pre + f"mlp.{n}_proj.weight": np.zeros((f, d) if n != "down" else (d, f), np.float32) for n in ("gate", "up", "down")}
+    save_file(w, str(tmp_path / "model.safetensors"))
+    s = rl.shapes(tmp_path)
+    got = rl.check_shapes(tmp_path, s)["gemm_params"]
+    assert got == {"siglip": 2 * (4 * 64 + 2 * 128), "prefix": 3 * (16 * 16 + 8 * 16 + 3 * 512), "expert": 3 * (8 * 16 + 8 * 8 + 3 * 128)}
+    st = rl.lane(s, "bf16", 3, 0, 2, text=5)
+    tot = rl.Count()
+    for c in st.values():
+        tot.add(c)
+    patch, proj, act = 3 * 14 * 14 * 8, 8 * 16, 2 * 4 * 8
+    assert tot.w8 == 0 and tot.w16 == patch + got["siglip"] + proj + got["prefix"] + 2 * (got["expert"] + act)
+    fp8 = rl.lane(s, "q1v", 2, 1, 1, text=5)
+    assert sum(c.w8 for c in fp8.values()) == 2 * (64 * 3 + 2 * 128) + 2 * 3 * 512 + 3 * 3 * 128  # SigLIP qkv + MLPs, prefix and expert MLPs
+    c = rl.Count()
+    c.w16, c.f16 = 1e9, 1e12
+    dev = {"bw": 1000.0, "fp8": 200.0, "bf16": 100.0}
+    assert np.isclose(c.floor_ms(dev), 10.0)  # compute-bound: 1 TFLOP at 100 TFLOPS against 2 GB at 1000 GB/s
+    c.f16 = 1e11
+    assert np.isclose(c.floor_ms(dev), 2.0)
+    c.w8, c.w16 = 1e9, 0.0
+    assert np.isclose(c.floor_ms(dict(dev, fp8=None)), 2.0) and np.isclose(c.floor_ms(dev), 1.0)  # no FP8: the weights stay bf16
+    (tmp_path / "config.json").write_text(json.dumps({"vision_config": v, "text_config": dict(p, intermediate_size=64),
+                                                      "action_expert_config": e, "action_horizon": 3, "num_images": 2}))
+    with pytest.raises(SystemExit):
+        rl.check_shapes(tmp_path, rl.shapes(tmp_path))
+
+
+def test_libero_derivative_policy_logic():
+    """pi05_vllm/derivative_libero.py on fakes: X(f0) + J dh equals X(f1) for a model linear in h, the change is decided before the
+    derivative runs, the size covers the executed actions and robot dims, and the noise is the fast lane's draw from the seed."""
+    import types
+
+    import numpy as np
+    import torch
+
+    from pi05_train.derivative import Derivative
+    from pi05_vllm import change
+    from pi05_vllm.derivative_libero import PREV, LiberoDerivativePolicy
+
+    w = torch.linspace(-1.0, 1.0, 10 * 8).view(1, 10, 8)
+    D = object.__new__(Derivative)
+    D.step, D.bins, D.schedule, D.m = 0.1, 4, "euler10", types.SimpleNamespace(device="cpu")
+    D.hidden = lambda imgs: imgs.float().mean(dim=(2, 3, 4))[:, :, None, None].expand(-1, -1, 4, 6) / 255.0
+    D.actions = lambda h, ids, eps, robot=8, schedule="euler10": (h.flatten(1).sum(1)[:, None, None, None] * w)[:, None, 0] + 0 * eps.sum()
+    calls = []
+    pol = object.__new__(LiberoDerivativePolicy)
+    pol.d, pol.torch, pol.change = D, torch, change
+    pol.max_change, pol.max_size, pol.replan, pol.robot_dim = 0.05, float("inf"), 5, 7
+    pol.policy = types.SimpleNamespace(prepare=lambda o: ([o["observation/image"], o["observation/wrist_image"]], [1, 2, 3]))
+    pol.fast = types.SimpleNamespace(horizon=10, action_dim=32, infer=lambda new, ids, noise: calls.append("fast") or np.full((10, 32), 5.0))
+    pol.codec = types.SimpleNamespace(actions=lambda x, ref: np.asarray(x)[:, :7])
+    real = pol.derivative
+    pol.derivative = lambda *a: calls.append("derivative") or real(*a)
+
+    rng = np.random.default_rng(0)
+    img = rng.integers(0, 256, (224, 224, 3), dtype=np.uint8)
+    obs = {"observation/image": img, "observation/wrist_image": img[::-1].copy(), "observation/state": np.zeros(8), "prompt": "p", "seed": 3}
+    brighter = {**obs, "observation/image": np.clip(img.astype(int) + 2, 0, 255).astype(np.uint8)}  # a small change: under 0.05
+    req = {**brighter, **{v: obs[k] for k, v in PREV.items()}}
+    out = pol.infer(req)
+    h1 = D.hidden(torch.from_numpy(np.stack([np.stack([brighter["observation/image"], obs["observation/wrist_image"]])])))
+    want = (h1.flatten(1).sum(1)[:, None, None] * w)[0, :, :7].numpy()
+    assert out["why"] == "" and calls == ["derivative"] and np.allclose(out["actions"], want, atol=1e-5)
+    dh = float(h1.sum() - D.hidden(torch.from_numpy(np.stack([np.stack([img, obs["observation/wrist_image"]])]))).sum())
+    assert np.isclose(out["size"], abs(dh) * float(torch.sqrt((w[0, :5, :7] ** 2).sum())), rtol=1e-4)
+    assert np.array_equal(pol.noise({"seed": 3}), np.random.default_rng(3).standard_normal((10, 32), dtype=np.float32))
+    calls.clear()
+    dark = {**obs, "observation/image": (img // 3).astype(np.uint8)}
+    out = pol.infer({**dark, **{v: obs[k] for k, v in PREV.items()}})
+    assert out["why"] == "change" and calls == ["fast"] and np.isnan(out["size"]) and np.all(out["actions"] == 5.0)
+    calls.clear()
+    pol.max_size = 0.5 * out_size if (out_size := abs(dh) * float(torch.sqrt((w[0, :5, :7] ** 2).sum()))) else 0.0
+    out = pol.infer(req)
+    assert out["why"] == "size" and calls == ["derivative", "fast"]
+    with pytest.raises(ValueError):
+        pol.infer(obs)

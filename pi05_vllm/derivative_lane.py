@@ -1,10 +1,12 @@
 """The derivative policy in the serving engine (2026-12-17; pi05_train/train_diff.py --derivative, REPORT.md "The small model's derivative").
 
   fast = DerivativeLane(full, "checkpoints/<run>", ranks=8)          # full: the original model's lane, 10 steps
-  fast.prepare(images, token_ids, s_old, s_pred, noise)              # between calls, on every streamed frame; token_ids: the prompt with the
-                                                                     # state expected at the next frame, noise [H, action_dim]: the next call's
+  fast.prepare(images, token_ids, s_old, s_pred, noise, seq=n, t_capture=t, key=prompt)   # on the frame before a call; token_ids: the
+                                                                     # prompt with the state expected at the next frame, noise [H, action_dim]:
+                                                                     # the next call's; seq, t_capture: the client's frame number and time
   actions = fast.call(images, s_new)                                 # on a call, with the next frame: [8, 8], normalised
-  actions, why = fast.call_or_full(images, s_new, token_ids, noise, strict)        # or the strict lane's after a sudden change
+  actions, why = fast.call_or_full(images, s_new, token_ids, noise, strict, seq=n + 1, t_capture=t1, key=prompt)
+                                                                     # or the strict lane's: why = age, prompt, change, size or scene
 
 Between calls the full model finishes its actions x_old on the earlier frame, and the small model S is differentiated there: J = d(first 8
 actions) / d(state before SigLIP layer `cut`), reduced to the `ranks` combinations that matter most (pi05_train/fast_vjp.py). A call runs only
@@ -12,6 +14,17 @@ S's first `cut` SigLIP layers on the newest frame: x = x_old + U J (h(newest) - 
 
 Only call() counts as latency. **Only those SigLIP layers see the newest frame; everything after them is a derivative taken on the earlier
 one**: say both wherever it is reported, with how often the fallback is taken and what it costs. s_*: the 8 normalised state entries.
+
+2026-12-19 (the plan of that day; pi05_vllm/derivative_rules.py):
+  - a prep serves only the call on the next frame number, captured at most 1.5 periods later, for the same prompt (seq, t_capture, key);
+    without seq the old wall-clock rule (max_age after prepare() ended) still applies, for the benchmarks
+  - the image-change check ran before the call (pi05_vllm/change.py), so a "change" fallback did not wait for the call graph (8.8
+    instead of 10.0 ms). It cost 0.13 ms on every call and was reverted that afternoon: the check runs on the CPU while the GPU runs the
+    call, as before. Its numbers and decisions are the same either way, with each frame's own content rows as the scorer took them
+  - the call graph also measures |h(newest) - h(earlier)| per patch (scene_stat(); fallback "scene" only with a limit, max_scene)
+  - prepare() has no host round trips between its GPU parts but the eigenvectors': the lane's first layers are queued behind the original
+    model (infer(during=...)), x_t and the prompt go through pinned buffers, the Gram matrix and the conditioning come back together, and
+    it waits on its own events (which release the GIL) instead of the whole device. The same numbers, in the same order.
 """
 
 from __future__ import annotations
@@ -25,6 +38,7 @@ import torch
 import torch.nn.functional as F
 
 from pi05_vllm import change
+from pi05_vllm import derivative_rules as rules
 from pi05_vllm.ops import vit_kernels as vk
 from pi05_vllm.prepared import PreparedLane, _fp8
 
@@ -138,15 +152,40 @@ class DerivativeLane:
         self.J = torch.zeros(ranks, 512 * 1152, dtype=torch.float32, device=dev)
         self.coef = torch.zeros(ranks, dtype=torch.float32, device=dev)
         self.h_out = torch.zeros(ranks, dtype=torch.float32, pin_memory=True)
+        # per patch row: |h(newest) - h(earlier)| of the last call, |h(earlier)| of the prep (row 0, row 1 of h_dh)
+        self.dh_norm, self.h1_norm = torch.zeros(512, device=dev), torch.zeros(512, device=dev)
+        self.h_dh = torch.zeros(2, 512, dtype=torch.float32, pin_memory=True)
         self.done = torch.cuda.Event()
-        self.g_hidden = full._capture(lambda: self.h1.copy_(self._hidden()))
-        self.g_call = full._capture(lambda: self.coef.copy_(torch.mv(self.J, (self._hidden().float() - self.h1.float()).view(-1))))
+        self.g_hidden = full._capture(self._first_body)
+        self.g_call = full._capture(self._call_body)
         self.x_t = torch.zeros(full.horizon, full.action_dim, device=dev)
         self.gram, self.cond = torch.zeros(ROWS * 8, ROWS * 8, device=dev), torch.zeros(ROWS * 8, small.width, device=dev)
         self.u = torch.zeros(ROWS * 8, ranks, device=dev)
         self.pool, self.graphs = torch.cuda.graph_pool_handle(), {}  # per prompt length
-        self.prepared_at, self.moved = float("-inf"), float("nan")
+        self.prepared_at, self.moved, self.scene = float("-inf"), float("nan"), float("nan")
         self.rows = self.sharp_old = None
+        self.prep_seq = self.prep_t = self.prep_key = None
+        # prepare()'s inputs and outputs staged in pinned memory: no host-side syncs between its GPU parts
+        pin = lambda *shape, dtype=torch.float32: torch.zeros(*shape, dtype=dtype, pin_memory=True)  # noqa: E731
+        self.h_xt, self.h_ids, self.h_u = pin(full.horizon, full.action_dim), pin(4096, dtype=torch.long), pin(ROWS * 8, ranks)
+        self.h_gram, self.h_cond = pin(ROWS * 8, ROWS * 8), pin(ROWS * 8, small.width)
+        self.ev_one, self.ev_prep = torch.cuda.Event(), torch.cuda.Event()
+        # The Numba check compiled now, not in the first prepare(). J's last bits depend on the process's history (the FP8 prefix backward:
+        # one bf16 step in one entry of h1 moves nearly every entry of J, bench/lane_sensitivity.py), and this line does not settle it:
+        # with or without it the R1 sampler gave the same numbers, off job dr1_i7's by 0.0009 of R1's mean shift at most
+        # (bench/lane_equal.py), and the server against an in-process lane differed by 0 to 1.2e-3 from run to run (bench/serve_e2e.py).
+        change.warm()
+
+    def _first_body(self) -> None:
+        """The earlier frame's states before layer `cut` (h1), and their norms per patch."""
+        self.h1.copy_(self._hidden())
+        self.h1_norm.copy_(self.h1.float().norm(dim=1))
+
+    def _call_body(self) -> None:
+        """coef = J (h(newest) - h1), as before 2026-12-19 (the same operations), then the change's norm per patch."""
+        d = self._hidden().float() - self.h1.float()
+        self.coef.copy_(torch.mv(self.J, d.view(-1)))
+        self.dh_norm.copy_(d.norm(dim=1))
 
     def _hidden(self) -> torch.Tensor:
         """The staged pixels -> S's state before SigLIP layer `cut`, [512, 1152]."""
@@ -169,9 +208,12 @@ class DerivativeLane:
 
     def warm(self, n: int) -> tuple:
         """The two graphs of prepare() for a prompt of n tokens: S forward and the expert backward; the prefix backward. Their memory is shared
-        between lengths: nothing in it outlives a prepare()."""
+        between lengths: nothing in it outlives a prepare(). self.captured: whether the last warm() captured them (seconds, not a prepare's
+        time)."""
+        self.captured = n not in self.graphs
         if n in self.graphs:
-            return self.graphs[n]
+            ids, one, two, *_ = self.graphs[n]
+            return ids, one, two
         ids = torch.zeros(n, dtype=torch.long, device=self.dev)
 
         def first():
@@ -189,8 +231,10 @@ class DerivativeLane:
                 self.J.copy_(self.vjp.prefix_backward(f, few).flatten(1))
 
             two, _ = self._graph(second)
-        self.graphs[n] = ids, one, two
-        return self.graphs[n]
+        # Keep explicit references to (f, kv) alongside (one, two): `two` reads pool tensors written by `one`,
+        # so rooting them prevents PyTorch's private CUDA graph pool from reclaiming/aliasing their addresses.
+        self.graphs[n] = (ids, one, two, f, kv)
+        return ids, one, two
 
     def _put(self, images_u8) -> None:
         for k in range(2):
@@ -198,27 +242,46 @@ class DerivativeLane:
         self.d_in.copy_(self.h_in, non_blocking=True)
 
     # ------------------------------------------------------------------------------------------- calls
-    @torch.inference_mode()
-    def prepare(self, images_u8, token_ids, s_old: np.ndarray, s_pred: np.ndarray, noise: np.ndarray) -> None:
-        ids, one, two = self.warm(len(token_ids))
-        noise = np.asarray(noise, np.float32)
-        x_old = self.full.infer(images_u8, token_ids, noise=noise)
+    def _first(self, images_u8) -> None:
+        """Queued behind the original model's graph (its infer(during=...)): the lane's first layers on the same frame."""
         self._put(images_u8)
         self.g_hidden.replay()
-        self.x_t.copy_(torch.from_numpy(((1.0 - self.t) * x_old + self.t * noise).astype(np.float32)))
-        ids.copy_(torch.tensor(token_ids))
+        self.h_dh[1].copy_(self.h1_norm, non_blocking=True)
+
+    @torch.inference_mode()
+    def prepare(self, images_u8, token_ids, s_old: np.ndarray, s_pred: np.ndarray, noise: np.ndarray, *, seq: int | None = None,
+                t_capture: float | None = None, key=None) -> None:
+        """seq, t_capture: the client's number and capture time of this frame; key: what must not change before the call (the prompt)."""
+        ids, one, two = self.warm(len(token_ids))
+        self.prepared_at, self.prep_seq = float("-inf"), None  # nothing half-made is ever used
+        noise, n = np.asarray(noise, np.float32), len(token_ids)
+        self.h_ids.numpy()[:n] = token_ids
+        x_old = self.full.infer(images_u8, token_ids, noise=noise, during=lambda: self._first(images_u8))
+        self.h_xt.numpy()[:] = ((1.0 - self.t) * x_old + self.t * noise).astype(np.float32)
+        self.x_t.copy_(self.h_xt, non_blocking=True)
+        ids.copy_(self.h_ids[:n], non_blocking=True)
         one.replay()
-        u = np.linalg.eigh(self.gram.double().cpu().numpy())[1][:, ::-1][:, : self.r].astype(np.float32).copy()  # FastVJP.choose
-        self.u.copy_(torch.from_numpy(u))
+        self.h_gram.copy_(self.gram, non_blocking=True)
+        if self.extra is not None:
+            self.h_cond.copy_(self.cond, non_blocking=True)
+        self.ev_one.record()
+        rows = [change.content_rows(x) for x in images_u8]  # the CPU's parts while the GPU works
+        sharp = change.sharpness(images_u8, rows)
+        self.ev_one.synchronize()
+        u = np.linalg.eigh(self.h_gram.numpy().astype(np.float64))[1][:, ::-1][:, : self.r].astype(np.float32).copy()  # FastVJP.choose
+        self.h_u.numpy()[:] = u
+        self.u.copy_(self.h_u, non_blocking=True)
         two.replay()
+        self.ev_prep.record()
         self.U, self.x_old, self.base = u, x_old.copy(), x_old[:ROWS, :8].copy()
         self.s_pred, self.s_old = np.asarray(s_pred, np.float32), np.asarray(s_old, np.float32)
         if self.extra is not None:  # what a call needs of enc's last layer: its product with the actions' gradient
-            g = self.cond.cpu().numpy()
+            g = self.h_cond.clone().numpy()  # a plain CPU tensor's memory, as .cpu() gave
             self.by_state, self.by_none = g @ self.extra["enc.2.weight"], g @ self.extra["enc.2.bias"]
-        self.rows = [change.content_rows(x) for x in images_u8]
-        self.sharp_old = change.sharpness(images_u8, self.rows)
-        torch.cuda.synchronize()
+        self.rows, self.sharp_old = rows, sharp
+        self.ev_prep.synchronize()
+        self.h1n = self.h_dh[1].numpy().copy()
+        self.prep_seq, self.prep_t, self.prep_key = seq, t_capture, key
         self.prepared_at = time.perf_counter()
 
     def _state_parts(self, s_new: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -240,12 +303,14 @@ class DerivativeLane:
         self._put(images_u8)
         self.g_call.replay()
         self.h_out.copy_(self.coef, non_blocking=True)
+        self.h_dh[0].copy_(self.dh_norm, non_blocking=True)
         self.done.record()
         by, fix = (0.0, 0.0) if self.extra is None else self._state_parts(s_new)
         if check:
-            self.moved = change.change(change.sharpness(images_u8, self.rows), self.sharp_old)
+            self.moved = self.change_of(images_u8)
         while not self.done.query():
             pass
+        self.dh = self.h_dh[0].numpy().copy()
         d = (self.U @ self.h_out.numpy() + by).reshape(ROWS, 8) + fix / self.sd
         d = d * self.sd
         self.size = float(np.sqrt(np.square(d / self.size_sd).sum()))  # of the correction
@@ -253,14 +318,55 @@ class DerivativeLane:
             d *= self.cap / self.size
         return self.base + d
 
+    def invalidate(self) -> None:
+        """No prep serves a call until the next prepare() (warm() for a new prompt length overwrites J)."""
+        self.prepared_at, self.prep_seq = float("-inf"), None
+
+    def change_of(self, images_u8) -> float:
+        """The images' change against the prep's frame (pi05_vllm/change.py), each frame with its own content rows, as the scorer takes it."""
+        return change.change(change.sharpness(images_u8), self.sharp_old)
+
+    def scene_stat(self, stat: str = "max") -> float:
+        """derivative_rules.scene_stat of the last call."""
+        return rules.scene_stat(self.dh, self.h1n, stat)
+
+    def why_stale(self, seq=None, t_capture=None, key=None, period: float = rules.PERIOD, max_gap: float = rules.MAX_GAP,
+                  max_age: float = 0.1) -> str:
+        """"" if the prep may serve this call, else "age" or "prompt". With seq the frame-identity rule; without, the old wall-clock one.
+        "age" first: "prompt" only for a prep on the right frame under another prompt (a prep for another frame is "age" whatever its
+        prompt, so the label does not depend on what an earlier stream left behind; 2026-12-19, bench/serve_e2e.py)."""
+        if self.prepared_at == float("-inf"):
+            return "age"
+        if seq is None:
+            if time.perf_counter() - self.prepared_at > max_age:
+                return "age"
+        elif rules.stale(self.prep_seq, self.prep_t, seq, t_capture, period, max_gap):
+            return "age"
+        return "prompt" if key is not None and key != self.prep_key else ""
+
     def call_or_full(self, images_u8, s_new, token_ids, noise, strict, max_change: float = 0.05, max_size: float = float("inf"),
-                     max_age: float = 0.1) -> tuple[np.ndarray, str]:
-        """(actions, why): call()'s with why = "", or strict's on the newest frame (its own prompt) with why = "age", "change" (of the images) or
-        "size" (of the correction, in units of size_sd): a derivative cannot follow a decision that flips."""
-        if time.perf_counter() - self.prepared_at > max_age:
-            return strict.infer(images_u8, token_ids, noise=noise)[:ROWS, :8], "age"
-        actions = self.call(images_u8, s_new, check=True)
-        why = "change" if self.moved > max_change else "size" if self.size > max_size else ""
-        if why:
-            return strict.infer(images_u8, token_ids, noise=noise)[:ROWS, :8], why
-        return actions, ""
+                     max_age: float = 0.1, *, seq: int | None = None, t_capture: float | None = None, key=None, period: float = rules.PERIOD,
+                     max_gap: float = rules.MAX_GAP, max_scene: float = float("inf"), scene: str = "max") -> tuple[np.ndarray, str]:
+        """(actions, why): call()'s with why = "", or strict's on the newest frame (its own prompt) with why = "age" (no prep for this frame,
+        derivative_rules.stale), "prompt" (key changed), "change" (of the images; measured on the CPU while the GPU runs the call), "size"
+        (of the correction, in units of size_sd: a derivative cannot follow a decision that flips) or "scene" (scene_stat(scene) >
+        max_scene). Fix 4A of 2026-12-19 decided "change" before the call; it cost 0.13 ms on every call and saved 1.1 ms only on the
+        image-change fallbacks (1.7% of answers), and was reverted that afternoon (REPORT.md, "The afternoon fixes, re-checked")."""
+        t = [time.perf_counter()]
+        self.moved = self.size = self.scene = float("nan")
+        self.timing = {}  # ms per part of this call: checks, call (with the change measured beside it), scene, strict (the parts that ran)
+        why = self.why_stale(seq, t_capture, key, period, max_gap, max_age)
+        t.append(time.perf_counter())
+        self.timing["checks"] = (t[-1] - t[-2]) * 1e3
+        if not why:
+            actions = self.call(images_u8, s_new, check=True)
+            t.append(time.perf_counter())
+            self.scene = self.scene_stat(scene)
+            t.append(time.perf_counter())
+            self.timing.update(call=(t[-2] - t[-3]) * 1e3, scene=(t[-1] - t[-2]) * 1e3)
+            why = "change" if self.moved > max_change else "size" if self.size > max_size else "scene" if self.scene > max_scene else ""
+            if not why:
+                return actions, ""
+        out = strict.infer(images_u8, token_ids, noise=noise)[:ROWS, :8]
+        self.timing["strict"] = (time.perf_counter() - t[-1]) * 1e3
+        return out, why

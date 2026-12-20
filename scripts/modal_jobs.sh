@@ -4,7 +4,7 @@
 # the volume pi05-vol, in the project's layout (data/, checkpoints/, results/ at its root).
 #   scripts/modal_jobs.sh submit <job> <command...>         start a job detached (it survives a closed shell), e.g.
 #                                                           submit d2 bash bench/d2_job.sh
-#   scripts/modal_jobs.sh sh <rtx|b200|cpu> '<command>' [timeout] [log]
+#   scripts/modal_jobs.sh sh <rtx|b200|cpu|l4|l40s> '<command>' [timeout] [log]
 #                                                           one command in the project root, its output here (or in
 #                                                           log, a path under the project root, e.g. results/logs/x.log)
 #   scripts/modal_jobs.sh list                              apps: running, and stopped recently
@@ -28,7 +28,7 @@ case "$what" in
     "$M" run --detach --name "pi05-$job" scripts/modal_app.py::submit --job "$job" \
       --cmd "$(python3 -I -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' "$@")" ;;
   sh)
-    gpu="${1:?rtx, b200 or cpu}" cmd="${2:?command}"
+    gpu="${1:?rtx, b200, cpu, l4 or l40s}" cmd="${2:?command}"
     "$M" run --name "pi05-sh-$gpu" scripts/modal_app.py::sh --gpu "$gpu" --cmd "$cmd" --timeout "${3:-60m}" \
       --log "${4:-}" ;;
   list) "$M" app list ;;

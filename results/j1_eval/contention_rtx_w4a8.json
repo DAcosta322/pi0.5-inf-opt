@@ -1,0 +1,109 @@
+{
+  "device": {
+    "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "cc": [
+      12,
+      0
+    ],
+    "sms": 188
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/j3_w4a8h",
+    "action_horizon": 15,
+    "action_dim": 8,
+    "lossy": "weights=q4a8_s3_j3_w4a8h,kernels=triton,depth=skip:2,head=j3_h_w4a8h,head_dtype=bf16",
+    "lossy_digest": "0eafe325d475",
+    "arch_profile": {
+      "name": "sm120_rtx",
+      "cc": [
+        12,
+        0
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": true,
+      "supports_pdl": true,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 64,
+      "preferred_4bit": "nvfp4",
+      "fp8_provider": "cublas",
+      "tuned_file": "/root/pi0.5/results/profiles/sm120_rtx.json",
+      "legacy_step_file": "/root/pi0.5/results/tuned_step_attn.json",
+      "legacy_vit_file": "/root/pi0.5/results/tuned_vit3.json"
+    },
+    "weight_mb": 3139.3,
+    "quant_summary": {
+      "weights": "q4a8_s3_j3_w4a8h",
+      "formats": {
+        "lin4": 14,
+        "fp8_channel": 101,
+        "int4_g128": 36
+      }
+    },
+    "wait_mode": "event"
+  },
+  "hz": 15.0,
+  "period_ms": 66.67,
+  "runs": {
+    "duty_0.00": {
+      "competing_duty": 0.0,
+      "competing_bursts": 0,
+      "competing_burst_ms": 0.0,
+      "competing_gpu_ms": 0.0,
+      "competing_duty_actual_pct": 0.0,
+      "latency_ms": {
+        "n": 200,
+        "mean": 9.301,
+        "p50": 9.251,
+        "p90": 9.364,
+        "p99": 9.812,
+        "p999": 13.793,
+        "max": 14.754
+      },
+      "missed_deadlines": 0,
+      "deadline_pass_rate": 1.0
+    },
+    "duty_0.20": {
+      "competing_duty": 0.2,
+      "competing_bursts": 1306,
+      "competing_burst_ms": 2.01,
+      "competing_gpu_ms": 2595.1,
+      "competing_duty_actual_pct": 19.4,
+      "latency_ms": {
+        "n": 200,
+        "mean": 10.352,
+        "p50": 10.389,
+        "p90": 10.579,
+        "p99": 10.792,
+        "p999": 10.817,
+        "max": 10.821
+      },
+      "missed_deadlines": 0,
+      "deadline_pass_rate": 1.0
+    },
+    "duty_0.40": {
+      "competing_duty": 0.4,
+      "competing_bursts": 2589,
+      "competing_burst_ms": 1.994,
+      "competing_gpu_ms": 4859.1,
+      "competing_duty_actual_pct": 36.4,
+      "latency_ms": {
+        "n": 200,
+        "mean": 11.347,
+        "p50": 11.429,
+        "p90": 11.779,
+        "p99": 12.063,
+        "p999": 12.103,
+        "max": 12.11
+      },
+      "missed_deadlines": 0,
+      "deadline_pass_rate": 1.0
+    }
+  }
+}

@@ -13,6 +13,8 @@
 #                request's observation recorded as JPEG (<arm>/frames: training frames for a LIBERO student;
 #                scripts/libero_train_shards.py packs them)
 #        <spec>  a LossyConfig spec for the server's --lossy (pi05_vllm/lossy.py), seed base 0
+#        derivsmoke, derivcal, deriv:<size limit>   the derivative policy's design (2026-12-19, bench/libero_deriv_job.sh): 2 libero_10
+#                tasks x 2 trials with videos; calibration from random placements (seed base 100); the arm (seed base 0)
 # Arms run one after another, each with its own server. Driver args (bench/libero/libero_eval.py) apply to every arm,
 # e.g. --suites libero_spatial --trials 10. ENGINE=vllm serves through LLM.encode (lossless arms only).
 # Results: $OUT_ROOT/<arm label>/episodes.w<k>.jsonl and summary.json (OUT_ROOT defaults to results/r2_libero); logs in
@@ -76,6 +78,11 @@ for ARM in "${ARM_LIST[@]}"; do
     ref) ARM_EXTRA=(--record-every 4 --record-trials 5) ;;
     aa) ARM_EXTRA=(--seed-base 1) ;;
     collect) ARM_EXTRA=(--random-init --record-every 1 --record-trials 1000000 --record-jpeg 95 --seed-base 100) ;;
+    # 2026-12-19: the derivative policy's design with pi05_libero's exact derivative (pi05_vllm/derivative_libero.py, C4L fallback)
+    derivsmoke) ENGINE_ARM=libero-derivative SERVER_ARGS=(--max-size inf) W=2
+                ARM_EXTRA=(--send-prev --suites libero_10 --tasks 0,5 --trials 2 --block 1 --video-dir "$OUT_ROOT/derivsmoke/video") ;;
+    derivcal) ENGINE_ARM=libero-derivative SERVER_ARGS=(--max-size inf) ARM_EXTRA=(--send-prev --random-init --seed-base 100) ;;
+    deriv:*) ENGINE_ARM=libero-derivative SERVER_ARGS=(--max-size "${ARM#deriv:}") ARM_EXTRA=(--send-prev) ;;
     *) SERVER_ARGS=(--lossy "$ARM") ;;
   esac
   LABEL="$(printf '%s' "$ARM" | tr -c 'A-Za-z0-9=.,_-' '_' | tr '=,' '-+')"
@@ -84,11 +91,11 @@ for ARM in "${ARM_LIST[@]}"; do
   SLOG="$ROOT/results/logs/libero_server_${JOB}_$LABEL.log"
   echo "=== arm $ARM ($(date +%T)): server --engine $ENGINE_ARM ${SERVER_ARGS[*]}, $W workers -> $OUT"
   python "$ROOT/scripts/serve_openpi_ws.py" --engine "$ENGINE_ARM" --model "$MODEL" --host 127.0.0.1 --port "$PORT" \
-    "${SERVER_ARGS[@]}" > "$SLOG" 2>&1 &
+    --allow-multi-client --no-drop-stale "${SERVER_ARGS[@]}" > "$SLOG" 2>&1 &
   SERVER=$!
   READY=0
   for _ in $(seq 1 450); do
-    curl -sf "http://127.0.0.1:$PORT/healthz" > /dev/null && { READY=1; break; }
+    curl -sf "http://127.0.0.1:$PORT/readyz" > /dev/null && { READY=1; break; }
     kill -0 "$SERVER" 2>/dev/null || break
     sleep 2
   done

@@ -52,8 +52,15 @@ def lora_targets(model, towers: tuple[str, ...] | list[str], skip: int = 0,
             out += [f"vision_tower.vision_model.encoder.layers.{i}.{s}" for i in range(model.VL) for s in SIGLIP_LINEARS]
         elif tower == "kv":
             out += [f"prefix_lm.layers.{i}.self_attn.{s}_proj" for i in sorted(only) for s in "kv"]
+        elif tower == "prefix_attn":
+            for i in range(model.L):
+                names = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj") \
+                    if i not in only else ("self_attn.k_proj", "self_attn.v_proj")
+                out += [f"prefix_lm.layers.{i}.{s}" for s in names]
+        elif tower == "expert_attn":
+            out += [f"expert.layers.{i}.self_attn.{s}_proj" for i in range(model.L) for s in "qkvo"]
         else:
-            raise ValueError(f"unknown tower {tower!r} (prefix, expert, siglip, kv)")
+            raise ValueError(f"unknown tower {tower!r} (prefix, expert, siglip, kv, prefix_attn, expert_attn)")
     return out
 
 

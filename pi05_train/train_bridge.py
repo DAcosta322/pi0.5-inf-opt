@@ -129,17 +129,17 @@ def pair_item(ids: PromptIds, prompt: str, new: tuple, old: tuple, n, hist: np.n
 
 
 def eval_pairs(data: str | pathlib.Path, model_dir, clean: int, per_kind: int = 0, perturb_old: bool = True,
-               predict: bool = False) -> list:
+               predict: bool = False, kinds: tuple[str, ...] | None = None, with_clean: bool = True, stride: int = 4) -> list:
     """R1's frames (scripts/r1_sample.frame_set: clean, then perturbed) with their predecessors from <data>_prev.npz.
     A perturbed frame's predecessor gets the same perturbation (a lasting change), or none with perturb_old=False (a change
-    that appears with the newest frame)."""
+    that appears with the newest frame). kinds, with_clean, stride: as frame_set's (a scene kind never touches the predecessor)."""
     import zlib
 
-    from pi05_vllm.perturb import perturb_observation
+    from pi05_vllm.perturb import SCENE_KINDS, perturb_observation
     from scripts.r1_sample import frame_set
 
     data, ids = pathlib.Path(data), PromptIds(model_dir)
-    items, frames, _ = frame_set(str(data), clean, per_kind)
+    items, frames, _ = frame_set(str(data), clean, per_kind, kinds, with_clean, stride)
     with np.load(data.with_name(data.stem + "_prev.npz")) as z:
         prev = {k: z[k] for k in z.files}
     with np.load(data) as z:
@@ -163,10 +163,38 @@ def eval_pairs(data: str | pathlib.Path, model_dir, clean: int, per_kind: int = 
         old = {**frames[i], "observation/exterior_image_1_left": _jpeg(prev["ext_jpeg"], prev["ext_off"], i),
                "observation/wrist_image_left": _jpeg(prev["wrist_jpeg"], prev["wrist_off"], i),
                "observation/joint_position": prev["joint"][i], "observation/gripper_position": prev["gripper"][i]}
-        if kind != "clean" and perturb_old:
+        if kind != "clean" and perturb_old and kind not in SCENE_KINDS:
             old = perturb_observation(old, kind, zlib.crc32(f"{kind}:{i}".encode()))
         out.append({**pair_item(ids, obs["prompt"], split(obs), split(old), n, None if hist is None else hist[i]),
                     "kind": kind, "frame": i, "episode": episode})
+    return out
+
+
+def scene_pairs(data: str | pathlib.Path, model_dir, clean: int, per_kind: int, kind: str, lag: int = 7, stride: int = 4) -> list:
+    """The scene-change arms of 2026-12-19, apart from R1's perturbations; frames: every stride-th clean frame, the first per_kind (4 and
+    128: R1's picks, one per episode; since that afternoon 1 and 512, all the clean frames: at 128 even the null failed R1's mean shift).
+      jump   the earlier frame's images are those `lag` steps (lag / 15 s) before the newest frame's instead of 1 (<data>_prev<lag>.npz);
+             its states, prompt and prediction are the clean pair's: the scene jumps, the robot's state does not. The newest frame is the
+             clean one, so R1's clean samples (item = frame index) are its reference, null and fallback.
+      paste  the newest frame with something pasted in (pi05_vllm/perturb.paste_observation), the earlier frame clean: a frame set of its
+             own (scripts/r1_sample.py --kinds paste --no-clean), whose samples are indexed by the position in it."""
+    data = pathlib.Path(data)
+    if kind == "paste":
+        return eval_pairs(data, model_dir, clean, per_kind, perturb_old=False, predict=True, kinds=("paste",), with_clean=False,
+                          stride=stride)
+    if kind != "jump":
+        raise ValueError(f"scene arm {kind!r}: jump or paste")
+    pairs = eval_pairs(data, model_dir, clean, 0, predict=True)
+    with np.load(data.with_name(f"{data.stem}_prev{lag}.npz")) as z:
+        far = {k: z[k] for k in ("ext_jpeg", "ext_off", "wrist_jpeg", "wrist_off", "source")}
+    with np.load(data) as z:
+        if list(z["source"]) != list(far["source"]):
+            raise ValueError(f"{data}: its _prev{lag} file has other rows")
+    out = []
+    for f in list(range(0, len(pairs), stride))[:per_kind]:
+        it, i = pairs[f], pairs[f]["frame"]
+        old = np.stack([resize_with_pad(_jpeg(far["ext_jpeg"], far["ext_off"], i)), resize_with_pad(_jpeg(far["wrist_jpeg"], far["wrist_off"], i))])
+        out.append({**it, "old": old, "kind": "jump"})
     return out
 
 

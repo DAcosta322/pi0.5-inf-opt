@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-20",
+  "runtime": "pi05_edge (standalone zero-vLLM, CUDA graphs, blocking-event sync)",
+  "presets": {
+    "a17": {
+      "status": "production_default",
+      "engine": "edge",
+      "model": "checkpoints/a14_s2",
+      "lossy": "weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h,head_dtype=bf16",
+      "description": "Strict FP8 production default (zero vLLM; RTX 8.19 ms GPU / L40S 14.02 ms / L4 36.04 ms; passed test5-test9 5/5)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_dev": "PASS",
+        "droid_r1_test5_to_test8": "PASS (4/4)",
+        "droid_r1_test9_h8": "PASS (clean shift +0.038, e_mean 0.0141, ooc +1.75; perturbed shift +0.028, e_mean 0.0106, ooc +0.63)",
+        "droid_r1_test9_h15_diag": "clean shift +0.036, e_mean 0.0137, ooc +1.30; perturbed shift +0.035, e_mean 0.0105, ooc +0.26"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {"gpu_p50": 8.19, "wall_p50": 8.51, "ws_rtt_p50": 9.71, "gpu_busy_15hz_pct": 12.3, "contention_40pct_p50": 10.95, "contention_40pct_missed": 0},
+        "l40s": {"gpu_p50": 14.04, "paced_p50": 14.02, "gpu_busy_15hz_pct": 21.1, "contention_40pct_p50": 18.30, "contention_40pct_missed": 0},
+        "l4_thor_proxy": {"gpu_p50": 43.19, "paced_p50": 36.04, "paced_overruns": 0, "contention_20pct_p50": 49.45, "contention_20pct_missed": 0},
+        "jetson_thor_est": [27.6, 37.6]
+      },
+      "sha256": {
+        "checkpoints/a14_s2/config.json": "e47469eb1fb1b267cc69142d7f3a000cf5cd02d727bb3b57383deb1512204062",
+        "results/quant/q1v_a14_s2.json": "c68ee6ae7e0a81f94d4502d9783dd8d70003988d225b97a3c7136362aa7ee868",
+        "results/train/a17_h/head.pt": "727f91a2a79fcf9049b6b40ac3cce7c9cf57b4596cb6d044374651331e01d799"
+      }
+    },
+    "jetson-thor": {
+      "status": "production_edge_default",
+      "engine": "edge",
+      "model": "checkpoints/a14_s2",
+      "lossy": "weights=q1v_a14_s2,kernels=triton,depth=skip:2,head=a17_h,head_dtype=bf16",
+      "description": "Jetson AGX Thor SM110 strict gated default (split-K TritonFp8Op; 36.04 ms paced on L4 proxy, calibrated 27.6-37.6 ms on Thor; passed test5-test9 5/5)",
+      "vllm_imported": false,
+      "sha256": {
+        "checkpoints/a14_s2/config.json": "e47469eb1fb1b267cc69142d7f3a000cf5cd02d727bb3b57383deb1512204062",
+        "results/quant/q1v_a14_s2.json": "c68ee6ae7e0a81f94d4502d9783dd8d70003988d225b97a3c7136362aa7ee868",
+        "results/train/a17_h/head.pt": "727f91a2a79fcf9049b6b40ac3cce7c9cf57b4596cb6d044374651331e01d799"
+      }
+    },
+    "a17-w4a8": {
+      "status": "bandwidth_optimized_opt_in",
+      "engine": "edge",
+      "model": "checkpoints/j3_w4a8h",
+      "lossy": "weights=q4a8_s3_j3_w4a8h,kernels=triton,depth=skip:2,head=j3_h_w4a8h,head_dtype=bf16",
+      "description": "4-bit lin4 W4A8 + int4_g128 expert + selective FP8 [2,6,11] & down_proj + BF16-Attn LoRA (2.52 GB weights; passed dev R1 & test9 clean, missed test9 perturbed switch by 0.019 pts)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_dev": "PASS (clean shift +0.045, e_mean 0.0208, ooc +2.83; perturbed shift +0.046, e_mean 0.0185, ooc +1.75)",
+        "droid_r1_test9_h8": "clean PASS (shift +0.042, e_mean 0.0194, ooc +2.19); perturbed 6/7 PASS (shift +0.037, e_mean 0.0156, ooc +0.92; switch 1.019 vs 1.000)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {"gpu_p50": 8.64, "wall_p50": 8.93, "ws_rtt_p50": 10.36, "gpu_busy_15hz_pct": 13.0, "contention_40pct_p50": 11.43, "contention_40pct_missed": 0},
+        "l40s": {"gpu_p50": 14.67, "paced_p50": 14.21, "ws_rtt_p50": 15.27, "gpu_busy_15hz_pct": 22.0, "contention_40pct_p50": 17.74, "contention_40pct_missed": 0},
+        "l4_thor_proxy": {"gpu_p50": 45.33, "paced_p50": 37.90, "ws_rtt_p50": 40.07, "paced_overruns": 0, "contention_20pct_p50": 49.55, "contention_20pct_missed": 0},
+        "jetson_thor_est": [24.7, 31.8]
+      },
+      "sha256": {
+        "checkpoints/j3_w4a8h/config.json": "b4b204db77a2186d92de8da2f50cad18ea4b40f0770233703b16f02f8c2ac092",
+        "results/quant/q4a8_s3_j3_w4a8h.json": "dbff972164d15c54a25032fa7261d44432eb703de6b3efb4f285eae11cf8965b",
+        "results/train/j3_h_w4a8h/head.pt": "18cb21b4e0c37274622142ecd428ebbb6a1ec7ff69df670ca2f2fcbf73271101"
+      }
+    },
+    "a17-nvfp4": {
+      "status": "experimental_opt_in",
+      "engine": "edge",
+      "model": "checkpoints/j3_nvfp4h",
+      "lossy": "weights=q4nv_h_j3_nvfp4h,kernels=vllm,depth=skip:2,head=j3_h2_nvfp4h,head_dtype=bf16",
+      "description": "Experimental Blackwell NVFP4 + FP8 down_proj fastest-latency preset (RTX 7.63 ms GPU / 7.96 ms wall, 11.4% GPU busy; failed test9 shift/ooc)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "FAIL (clean shift +0.068, e_mean 0.0271, ooc +3.14; perturbed shift +0.054, e_mean 0.0212, ooc +1.71)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {"gpu_p50": 7.63, "wall_p50": 7.96, "gpu_busy_15hz_pct": 11.4, "contention_40pct_p50": 10.44, "contention_40pct_missed": 0},
+        "jetson_thor_est": [28.3, 28.3]
+      },
+      "sha256": {
+        "checkpoints/j3_nvfp4h/config.json": "7ceb9c420722873326d1a00ac5bb6af6aa254368940ef08d6e738d8486132dc5",
+        "results/quant/q4nv_h_j3_nvfp4h.json": "c5e96637c7bfb37af32c340489aa450c20a9a80705cccfaa88cce37291e6f489",
+        "results/train/j3_h2_nvfp4h/head.pt": "f91acdb8dc013f4645fabc00bd459f58adc7ee8ecc9d405e885d18e3860bf1f2"
+      }
+    },
+    "jetson-orin": {
+      "status": "best_effort_fallback",
+      "engine": "edge",
+      "model": "checkpoints/a14_s2",
+      "lossy": "weights=q4w16_a14_s2,kernels=triton,depth=skip:2,head=j1_h_w4a8f,head_dtype=bf16",
+      "description": "Best-effort Jetson AGX Orin SM87 W4A16 fallback (no FP8; 68.8 ms on L4, calibrated ~185 ms / ~5.4 Hz on Orin SM87 due to 42.5 TFLOPS FP16 floor)",
+      "vllm_imported": false,
+      "latency_ms": {
+        "l4_proxy": {"paced_p50": 68.83},
+        "jetson_orin_est": [185.1, 185.1]
+      },
+      "sha256": {
+        "checkpoints/a14_s2/config.json": "e47469eb1fb1b267cc69142d7f3a000cf5cd02d727bb3b57383deb1512204062",
+        "results/quant/q4w16_a14_s2.json": "62f42bf13f79068ec7c6d6a1043b16c1ec883d73a31f13e0e07b54fc0e53d249",
+        "results/train/j1_h_w4a8f/head.pt": "e6b7c13a346f5aae9ce23f43bbc46fcdca559fdaaf8cdae4d21231e9273161ed"
+      }
+    },
+    "libero-w4a8": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_s2",
+      "lossy": "weights=q4a8_f_libero_s2,kernels=triton,depth=skip:2,head=j1_libero_h_w4a8f,head_dtype=bf16",
+      "description": "Standalone zero-vLLM 4-bit W4A8 LIBERO preset (passed 1,000 clean +1.20 pts & 480 perturbed +3.13 pts paired NI)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_clean_1000": "PASS (93.40% vs 92.20% ref, +1.20 pts, lower_normal -0.33 pts > -2.0 pts)",
+        "libero_10_perturbed_480": "PASS (94.79% vs 91.67% ref, +3.13 pts, lower_normal +1.03 pts > -2.0 pts)"
+      },
+      "sha256": {
+        "checkpoints/libero_s2/config.json": "dab805d10a1f09e137a0ae86b46ef7c76d9eb335a90d9dccdd95af7d40805bb2",
+        "results/quant/q4a8_f_libero_s2.json": "8fdfaf7df0bb78c889e9790db41014c32f918fd70a6003130770b35a53f3785a",
+        "results/train/j1_libero_h_w4a8f/head.pt": "6231739b48305b1fbce41610a57a4f8c87b84b1ba87ed0f810497c897584a34a"
+      }
+    },
+    "a17-fast": {
+      "status": "legacy_compat",
+      "engine": "fast",
+      "model": "checkpoints/a14_s2",
+      "lossy": "weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h",
+      "description": "Legacy vLLM-loaded fast lane for A17"
+    }
+  }
+}

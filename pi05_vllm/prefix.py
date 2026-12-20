@@ -21,7 +21,9 @@ from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.model_executor.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from vllm.sequence import IntermediateTensors
 
-from pi05_vllm.ops.rope_stash import rope_cos_sin, rope_stash
+from pi05_vllm.ops.rope_stash import _ensure_vllm_op, rope_cos_sin, rope_stash
+
+_ensure_vllm_op()
 
 
 class Pi05PrefixAttention(nn.Module):

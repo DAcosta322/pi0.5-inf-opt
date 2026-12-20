@@ -23,11 +23,25 @@ import triton
 import triton.language as tl
 from torch.library import Library
 
-from vllm.utils.torch_utils import direct_register_custom_op
-
 STASH_BLOCK = 16
 _STASH: dict[str, torch.Tensor] = {}
 _lib = Library("pi05", "FRAGMENT")
+_VLLM_OP_REGISTERED: bool | None = None
+
+
+def _ensure_vllm_op() -> bool:
+    """Lazily register torch.ops.pi05.rope_stash when the vLLM path calls rope_stash() (zero vLLM import in edge mode)."""
+    global _VLLM_OP_REGISTERED
+    if _VLLM_OP_REGISTERED is not None:
+        return _VLLM_OP_REGISTERED
+    try:
+        from vllm.utils.torch_utils import direct_register_custom_op
+
+        direct_register_custom_op("rope_stash", rope_stash_impl, mutates_args=[], fake_impl=rope_stash_fake, target_lib=_lib)
+        _VLLM_OP_REGISTERED = True
+    except ImportError:
+        _VLLM_OP_REGISTERED = False
+    return _VLLM_OP_REGISTERED
 
 
 def register_stash(key: str, stash: torch.Tensor) -> None:
@@ -112,6 +126,110 @@ def _rope_stash_kernel(
     tl.store(dst + HEAD_DIM + tl.arange(0, HEAD_DIM), v, mask=ok)
 
 
+@triton.jit
+def _rope_stash_kv_only_kernel(
+    kv_in_ptr,
+    pos_ptr,
+    cos_ptr,
+    sin_ptr,
+    kv_out_ptr,
+    kv_in_stride,
+    kv_out_stride,
+    max_pos,
+    num_slots,
+    HEAD_DIM: tl.constexpr,
+    PDL: tl.constexpr = False,
+):
+    """K/V-only prefix layer: rotate the single K head in fp32 and stash (K_rot | V) without computing Q."""
+    HALF: tl.constexpr = HEAD_DIM // 2
+    t = tl.program_id(0)
+    if PDL:
+        tl.extra.cuda.gdc_launch_dependents()
+        tl.extra.cuda.gdc_wait()
+    pos = tl.load(pos_ptr + t).to(tl.int32)
+    pos = tl.minimum(tl.maximum(pos, 0), max_pos - 1)
+    offs = tl.arange(0, HALF)
+    cos = tl.load(cos_ptr + pos * HALF + offs)
+    sin = tl.load(sin_ptr + pos * HALF + offs)
+    row = kv_in_ptr + t.to(tl.int64) * kv_in_stride
+    out_ty = kv_out_ptr.dtype.element_ty
+    k1 = tl.load(row + offs).to(tl.float32)
+    k2 = tl.load(row + HALF + offs).to(tl.float32)
+    ko1 = (k1 * cos - k2 * sin).to(out_ty)
+    ko2 = (k2 * cos + k1 * sin).to(out_ty)
+    v = tl.load(row + HEAD_DIM + tl.arange(0, HEAD_DIM))
+    ok = t < num_slots
+    dst = kv_out_ptr + t.to(tl.int64) * kv_out_stride
+    tl.store(dst + offs, ko1, mask=ok)
+    tl.store(dst + HALF + offs, ko2, mask=ok)
+    tl.store(dst + HEAD_DIM + tl.arange(0, HEAD_DIM), v, mask=ok)
+
+
+def rope_stash_kv_only(
+    kv_in: torch.Tensor,
+    positions: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    kv_layer: torch.Tensor,
+    head_dim: int,
+    pdl: bool = False,
+) -> None:
+    """Bit-identical to rope_stash_direct on K/V, skipping the unused Q projection on KV-only prefix layers."""
+    num_tokens = kv_in.shape[0]
+    assert kv_in.shape[1] == 2 * head_dim and kv_in.stride(1) == 1
+    assert kv_layer.dtype == kv_in.dtype and kv_layer.shape[-1] == 2 * head_dim
+    if num_tokens > 0:
+        _rope_stash_kv_only_kernel[(num_tokens,)](
+            kv_in, positions, cos, sin, kv_layer,
+            kv_in.stride(0), kv_layer.stride(0), cos.shape[0], kv_layer.shape[0],
+            HEAD_DIM=head_dim, PDL=pdl, num_warps=4, launch_pdl=pdl,
+        )
+
+
+def rope_stash_direct(
+    qkv: torch.Tensor,
+    positions: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    kv_layer: torch.Tensor,
+    num_q_heads: int,
+    head_dim: int,
+    slot_offset: torch.Tensor | None = None,
+    pdl: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Direct Triton RoPE + stash into an explicit layer buffer `kv_layer [num_slots, 2 * head_dim]`, with no global
+    registry and no vLLM custom-op dependency (used by the standalone edge runtime)."""
+    num_tokens = qkv.shape[0]
+    assert qkv.shape[1] == (num_q_heads + 2) * head_dim and qkv.stride(1) == 1
+    q_out = qkv.new_empty((num_tokens, num_q_heads * head_dim))
+    k_out = qkv.new_empty((num_tokens, head_dim))
+    assert kv_layer.dtype == qkv.dtype and kv_layer.shape[-1] == 2 * head_dim
+    if num_tokens > 0:
+        _rope_stash_kernel[(num_tokens,)](
+            qkv,
+            positions,
+            cos,
+            sin,
+            slot_offset if slot_offset is not None else positions,
+            q_out,
+            k_out,
+            kv_layer,
+            qkv.stride(0),
+            q_out.stride(0),
+            k_out.stride(0),
+            kv_layer.stride(0),
+            cos.shape[0],
+            kv_layer.shape[0],
+            NUM_Q_HEADS=num_q_heads,
+            HEAD_DIM=head_dim,
+            HAS_SLOT_OFF=slot_offset is not None,
+            PDL=pdl,
+            num_warps=4,
+            launch_pdl=pdl,
+        )
+    return q_out, k_out
+
+
 def rope_stash_impl(
     qkv: torch.Tensor,
     positions: torch.Tensor,
@@ -124,36 +242,9 @@ def rope_stash_impl(
     head_dim: int,
     pdl: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    num_tokens = qkv.shape[0]
-    assert qkv.shape[1] == (num_q_heads + 2) * head_dim and qkv.stride(1) == 1
-    q_out = qkv.new_empty((num_tokens, num_q_heads * head_dim))
-    k_out = qkv.new_empty((num_tokens, head_dim))
-    kv = _STASH[stash_key][layer_idx]
-    assert kv.dtype == qkv.dtype and kv.shape[-1] == 2 * head_dim
-    if num_tokens > 0:
-        _rope_stash_kernel[(num_tokens,)](
-            qkv,
-            positions,
-            cos,
-            sin,
-            slot_offset if slot_offset is not None else positions,
-            q_out,
-            k_out,
-            kv,
-            qkv.stride(0),
-            q_out.stride(0),
-            k_out.stride(0),
-            kv.stride(0),
-            cos.shape[0],
-            kv.shape[0],
-            NUM_Q_HEADS=num_q_heads,
-            HEAD_DIM=head_dim,
-            HAS_SLOT_OFF=slot_offset is not None,
-            PDL=pdl,
-            num_warps=4,
-            launch_pdl=pdl,
-        )
-    return q_out, k_out
+    return rope_stash_direct(
+        qkv, positions, cos, sin, _STASH[stash_key][layer_idx], num_q_heads, head_dim, slot_offset=slot_offset, pdl=pdl
+    )
 
 
 def rope_stash_fake(
@@ -172,9 +263,6 @@ def rope_stash_fake(
     return qkv.new_empty((num_tokens, num_q_heads * head_dim)), qkv.new_empty((num_tokens, head_dim))
 
 
-direct_register_custom_op("rope_stash", rope_stash_impl, mutates_args=[], fake_impl=rope_stash_fake, target_lib=_lib)
-
-
 def rope_stash(
     qkv: torch.Tensor,
     positions: torch.Tensor,
@@ -189,9 +277,11 @@ def rope_stash(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Returns (q_rot [N, Hq*D], k_rot [N, D]); stashes (k_rot, v) for layer `layer_idx`.
     pdl: programmatic dependent launch (expert graph only; the compiled prefix uses the default)."""
-    return torch.ops.pi05.rope_stash(
-        qkv, positions, cos, sin, slot_offset, stash_key, layer_idx, num_q_heads, head_dim, pdl
-    )
+    if _VLLM_OP_REGISTERED:
+        return torch.ops.pi05.rope_stash(
+            qkv, positions, cos, sin, slot_offset, stash_key, layer_idx, num_q_heads, head_dim, pdl
+        )
+    return rope_stash_impl(qkv, positions, cos, sin, slot_offset, stash_key, layer_idx, num_q_heads, head_dim, pdl)
 
 
 def rope_reference(x: torch.Tensor, positions: torch.Tensor, head_dim: int, base: float = 10_000.0) -> torch.Tensor:

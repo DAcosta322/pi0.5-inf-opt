@@ -36,4 +36,11 @@ for name, a in t["arms"].items():
         print(f"  {sub:9s} shift {worst} {fmt(sh.get(worst), '+.3f')} | e_mean {fmt(val('e_mean'), '.4f')} | "
               f"e_p95 {fmt(val('e_p95'), '.4f')} | ooc {fmt(val('ooc'), '+.2f')} | spread {sp.get('point')} "
               f"{sp.get('interval')} | grip {val('grip')} | switch {val('switch')} | fails {s['fails']}")
+    for sub, s in (a.get("horizon_15") or {}).items():
+        rows = s["rows"]
+        val = lambda r: rows.get(r, {}).get("bound", rows.get(r, {}).get("point"))
+        sh = val("shift") or {}
+        worst = max(sh, key=lambda k: abs(sh[k])) if sh else None
+        print(f"  h15:{sub:5s} shift {worst} {fmt(sh.get(worst), '+.3f')} | e_mean {fmt(val('e_mean'), '.4f')} | "
+              f"ooc {fmt(val('ooc'), '+.2f')} | fails {s['fails']}")
 PY

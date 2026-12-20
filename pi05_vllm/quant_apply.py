@@ -518,3 +518,123 @@ RECIPES["q2f"] = {"transforms": {},
 RECIPES["q2g"] = {"transforms": {},
                   "weights": {**RECIPES["q1a"]["weights"], "prefix_mlp_in": ("nvfp4", "gptq")},
                   "act": {**RECIPES["q1a"]["act"], "prefix_mlp_in": "nvfp4"}}
+# Jetson-targeted 4-bit recipes (2026-12-19, Jetson AGX Thor SM110 / L4 SM89 / Orin SM87 + RTX PRO 6000 SM120):
+#   q4a8:   Universal W4A8 (`lin4` 4.5-bit MLPs + per-token FP8 activations, `fp8_channel` SigLIP qkv, `int4_g128`
+#           expert MLPs & attention). Zero 4-bit activation error; runs natively on SM89 (L4/L40S), SM110 (Thor), SM120 (RTX).
+#   q4nv:   Blackwell W4A4 NVFP4 on Gemma prefix MLPs (no rotation, as q2f) + FP8 SigLIP + `int4_g128` expert MLPs & attn.
+#   q4nv_v: Same as q4nv plus NVFP4 on SigLIP fc1/fc2 (smallest weight footprint for Thor).
+#   q4w16:  SM87 Orin / no-FP8 W4A16 (`int4_g128` weights + bf16/fp16 activations on Gemma MLPs, SigLIP fc1/qkv, expert).
+RECIPES["q4a8"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("lin4", "rtn"),
+        "prefix_mlp_out": ("lin4", "rtn"),
+        "siglip_fc1": ("lin4", "rtn"),
+        "siglip_fc2": ("lin4", "rtn"),
+        "siglip_qkv": ("fp8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {c: "fp8_token" for c in ACT_CLASSES + ("siglip_qkv",)},
+}
+# q4a8_f: FP8 SigLIP (faster & lossless on compute-bound 512x1152x4352 vision) + lin4 W4A8 Gemma prefix MLPs +
+# int4_g128 expert MLPs & attention. 1.96 GB deployed weights (vs 3.12 GB A17); faster than q4a8 on L4, L40S, and RTX.
+RECIPES["q4a8_f"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("lin4", "rtn"),
+        "prefix_mlp_out": ("lin4", "rtn"),
+        "siglip_fc1": ("fp8_channel", "rtn"),
+        "siglip_fc2": ("fp8_channel", "rtn"),
+        "siglip_qkv": ("fp8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {c: "fp8_token" for c in ACT_CLASSES + ("siglip_qkv",)},
+}
+RECIPES["q4nv"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("nvfp4", "gptq"),
+        "prefix_mlp_out": ("nvfp4", "gptq"),
+        "siglip_fc1": ("fp8_channel", "rtn"),
+        "siglip_fc2": ("fp8_channel", "rtn"),
+        "siglip_qkv": ("fp8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {
+        "prefix_mlp_in": "nvfp4",
+        "prefix_mlp_out": "nvfp4",
+        "siglip_fc1": "fp8_token",
+        "siglip_fc2": "fp8_token",
+        "siglip_qkv": "fp8_token",
+    },
+}
+RECIPES["q4nv_v"] = {
+    "transforms": {},
+    "weights": {
+        **RECIPES["q4nv"]["weights"],
+        "siglip_fc1": ("nvfp4", "gptq"),
+        "siglip_fc2": ("nvfp4", "gptq"),
+    },
+    "act": {
+        **RECIPES["q4nv"]["act"],
+        "siglip_fc1": "nvfp4",
+        "siglip_fc2": "nvfp4",
+    },
+}
+RECIPES["q4w16"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("int4_g128", "gptq"),
+        "prefix_mlp_out": ("int4_g128", "gptq"),
+        "siglip_fc1": ("int4_g128", "gptq"),
+        "siglip_qkv": ("int4_g128", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {},
+}
+# q4a8_h: hybrid W4A8 — 4.5-bit lin4 on Gemma gate_up_proj (67% of prefix MLP), W8A8 FP8 on Gemma down_proj
+# (eliminating post-GeGLU 4-bit error for +220 MB), W8A8 FP8 SigLIP, int4_g128 expert MLPs, BF16 attention
+# projections (matching A17 q1v and enabling bit-exact BF16-Attn LoRA compensation).
+RECIPES["q4a8_h"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("lin4", "rtn"),
+        "prefix_mlp_out": ("fp8_channel", "rtn"),
+        "siglip_fc1": ("fp8_channel", "rtn"),
+        "siglip_fc2": ("fp8_channel", "rtn"),
+        "siglip_qkv": ("fp8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+    },
+    "act": {c: "fp8_token" for c in ACT_CLASSES + ("siglip_qkv",)},
+}
+# q4nv_h: hybrid Blackwell NVFP4 — GPTQ 4.5-bit NVFP4 on Gemma gate_up_proj (67% of prefix MLP), W8A8 FP8 on
+# Gemma down_proj (eliminating post-GeGLU NVFP4 activation outliers), W8A8 FP8 SigLIP, int4_g128 expert MLPs,
+# BF16 attention projections (bit-exact BF16-Attn LoRA compensation).
+RECIPES["q4nv_h"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("nvfp4", "gptq"),
+        "prefix_mlp_out": ("fp8_channel", "rtn"),
+        "siglip_fc1": ("fp8_channel", "rtn"),
+        "siglip_fc2": ("fp8_channel", "rtn"),
+        "siglip_qkv": ("fp8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+    },
+    "act": {
+        "prefix_mlp_in": "nvfp4",
+        "prefix_mlp_out": "fp8_token",
+        "siglip_fc1": "fp8_token",
+        "siglip_fc2": "fp8_token",
+        "siglip_qkv": "fp8_token",
+    },
+}

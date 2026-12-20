@@ -47,7 +47,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CODE, WORK, VOL = "/code", "/root/pi0.5", "/vol"
 SITE = "/usr/local/lib/python3.12/site-packages"
 LIBERO_VENV = "/opt/libero-venv"
-GPU_TYPES = {"rtx": "RTX-PRO-6000", "b200": "B200"}
+GPU_TYPES = {"rtx": "RTX-PRO-6000", "b200": "B200", "l4": "L4", "l40s": "L40S"}  # L4 / L40S: proxy GPUs (2026-12-19)
 DAY = 24 * 3600
 # Artifacts made before the move store absolute paths under the old project root; containers link it to WORK.
 LEGACY_ROOT = str(ROOT) if modal.is_local() else os.environ.get("PI05_LEGACY_ROOT", "")
@@ -252,7 +252,19 @@ def step_cpu(req: dict) -> int:
     return _step(req, "cpu")
 
 
-STEPS = {"rtx": step_rtx, "rtxw": step_rtxw, "b200": step_b200, "cpu": step_cpu}
+# Proxy GPUs for portability and Jetson estimates (bench/proxy_job.sh, 2026-12-19): both sm_89; the L4's ~300 GB/s is
+# close to Jetson Thor's 273 GB/s. Their own caches: kernels compiled for sm_120 must not be mixed in.
+@app.function(gpu=GPU_TYPES["l4"], cpu=8, memory=64 * 1024, **STEP)
+def step_l4(req: dict) -> int:
+    return _step(req, "l4")
+
+
+@app.function(gpu=GPU_TYPES["l40s"], cpu=8, memory=96 * 1024, **STEP)
+def step_l40s(req: dict) -> int:
+    return _step(req, "l40s")
+
+
+STEPS = {"rtx": step_rtx, "rtxw": step_rtxw, "b200": step_b200, "cpu": step_cpu, "l4": step_l4, "l40s": step_l40s}
 SKIP_ENV = {"PWD", "OLDPWD", "SHLVL", "_", "PI05_DISPATCH"}
 
 
@@ -322,7 +334,8 @@ def submit(job: str, cmd: str):
 
 @app.local_entrypoint()
 def sh(cmd: str, gpu: str = "rtx", timeout: str = "60m", log: str = ""):
-    """One command in the project root on gpu (rtx, b200, cpu), its output here (or in log, relative to the root)."""
+    """One command in the project root on gpu (rtx, b200, cpu, l4, l40s), its output here (or in log, relative to the
+    root)."""
     req = {"id": uuid.uuid4().hex, "cmd": ["bash", "-c", cmd], "timeout": timeout, "cwd": ".", "log": log or None,
            "env": {}, "stdin": ""}
     rc = STEPS[gpu].remote(req)

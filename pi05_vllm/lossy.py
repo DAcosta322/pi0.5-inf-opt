@@ -87,7 +87,7 @@ import json
 import re
 
 PATCH_MODES = ("all", "letterbox")
-KERNELS = ("fake", "vllm", "quack", "cublas", "best", "group")
+KERNELS = ("fake", "vllm", "quack", "cublas", "best", "group", "triton", "w4a16")
 PATCH_SELECTOR = re.compile(r"(stride|contrast):(\d+)")
 SELECTOR = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2")  # token_select.SPEC (no torch import here)
 LETTERBOX_ROWS = (3, 13)  # patch rows kept for 180x320 frames resized with padding to 224x224 (content: rows 49-174)

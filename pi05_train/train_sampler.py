@@ -42,7 +42,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pi05_train.data import DroidEvalFrames, collate  # noqa: E402
+from pi05_train.data import collate, eval_frames  # noqa: E402
 from pi05_train.distill import CacheSet, TrainSet  # noqa: E402
 from pi05_train.heads import SamplerHead  # noqa: E402
 from pi05_train.model import Pi05Torch, pack_prefix  # noqa: E402
@@ -85,8 +85,8 @@ def student(model: Pi05Torch, kv, valid, pos0, eps, grid: Grid, head: SamplerHea
     return x if head is None else head(hid, x, eps)
 
 
-def loss_fn(pred, target, robot: int, w_first: int = 8):
-    w = torch.full((pred.shape[-2],), 0.25, device=pred.device)
+def loss_fn(pred, target, robot: int, w_first: int = 8, tail_weight: float = 0.25):
+    w = torch.full((pred.shape[-2],), tail_weight, device=pred.device)
     w[:w_first] = 1.0
     err = (pred[..., :robot] - target[..., :robot]).pow(2).mean(-1)  # [B, S, H]
     return (err * w).sum(-1).mean() / w.sum()
@@ -165,6 +165,8 @@ def main() -> None:
     p.add_argument("--cache-model", default=None, help="checkpoint the caches were built with (default --model)")
     p.add_argument("--weights", default=None, help="deployed numerics: a quantisation artifact (e.g. q1v)")
     p.add_argument("--skip", type=int, default=0, help="the student's prefix at depth=skip:N")
+    p.add_argument("--tail-weight", type=float, default=0.25, help="loss weight on action steps >= 8 (default 0.25)")
+    p.add_argument("--init-head", default=None, help="warm-start SamplerHead & grid from a previously trained head.pt")
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
@@ -198,7 +200,7 @@ def main() -> None:
         usable = cache.usable_indices()
         if len(usable) < len(train):
             train = torch.utils.data.Subset(train, usable)
-    dev_all = DroidEvalFrames(args.dev, args.model, clean=args.eval_frames, per_kind=0)
+    dev_all = eval_frames(args.dev, args.model, clean=args.eval_frames)
     dev = [dev_all[i] for i in range(len(dev_all))]
     emit({"event": "start", "train_frames": len(train), "dev_frames": len(dev), "load_s": round(time.time() - t0, 1),
           "teacher_cache": None if cache is None else {"frames": len(train), "samples": cache.samples},
@@ -209,6 +211,18 @@ def main() -> None:
     head = SamplerHead(model.width, model.action_dim, model.horizon, args.hidden, mix=not args.no_mix,
                        blocks=args.blocks).to(model.device)
     grid = Grid(args.passes, args.t_mid, args.noise_scale, args.learn_grid).to(model.device)
+    if args.init_head:
+        ck = torch.load(args.init_head, map_location="cpu", weights_only=True)
+        head.load_state_dict(ck["head"])
+        g_in = ck.get("grid", {})
+        if args.passes == 2 and len(g_in.get("times", [])) == 2:
+            tm = float(g_in["times"][1])
+            with torch.no_grad():
+                grid.logit.fill_(math.log(tm / (1.0 - tm)))
+        if "noise_scale" in g_in:
+            with torch.no_grad():
+                grid.log_g.fill_(math.log(float(g_in["noise_scale"])))
+        emit({"event": "init_head", "path": args.init_head, "grid": grid.describe()})
     params = list(head.parameters()) + ([q for q in grid.parameters() if q.requires_grad])
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.01)
     clock = {"start": None}  # set when the training loop starts
@@ -251,7 +265,7 @@ def main() -> None:
                     eps = pts[:, pick, 0].to(model.device, non_blocking=True)  # x_0 = the noise
                     target = fin[:, pick].to(model.device, non_blocking=True)
             pred = student(model, kv, valid, pos0, eps, grid, head, grad=args.learn_grid)
-            loss = loss_fn(pred, target, robot)
+            loss = loss_fn(pred, target, robot, tail_weight=args.tail_weight)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)

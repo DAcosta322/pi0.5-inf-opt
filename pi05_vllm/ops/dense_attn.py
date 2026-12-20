@@ -41,7 +41,7 @@ class PrefixAttention:
                  fa_settings: dict | None = None, config: AttnConfig = DEFAULT_PREFIX_ATTN_CONFIG, pdl: bool = False,
                  balanced: bool = False, key_bias: tuple[int, float] | None = None):
         """key_bias: (n, b) adds b (natural log units) to the logits of keys [0, n) (lever prop); Triton only."""
-        if backend not in ("fa2", "triton"):
+        if backend not in ("fa2", "triton", "sdpa"):
             raise ValueError(f"unknown prefix attention backend {backend!r}")
         if key_bias is not None and key_bias[0] > 0 and backend != "triton":
             raise ValueError("a key bias needs the triton prefix attention backend")
@@ -104,6 +104,18 @@ class PrefixAttention:
                 num_splits=self.fa["num_splits"],
             )
             return out.view(t, self.num_heads * d)
+        if self.backend == "sdpa":
+            import torch.nn.functional as F
+
+            k_len = max_k or t
+            # Mask out padded keys >= seqlen on device (CUDA-graph safe: no host sync).
+            k_idx = torch.arange(k_len, device=q.device, dtype=torch.int32)
+            mask = (k_idx < seqlen).view(1, 1, 1, k_len)
+            qh = q.view(1, t, self.num_heads, d).transpose(1, 2)  # [1, H, T, D]
+            kh = kv[:k_len, :d].view(1, 1, k_len, d).expand(1, self.num_heads, k_len, d)
+            vh = kv[:k_len, d:].view(1, 1, k_len, d).expand(1, self.num_heads, k_len, d)
+            out = F.scaled_dot_product_attention(qh, kh, vh, attn_mask=mask, scale=self.scale)
+            return out.transpose(1, 2).contiguous().view(t, self.num_heads * d)
         rows = t * self.num_heads
         cfg = self.config
         m_pad = triton.cdiv(rows, cfg.block_m) * cfg.block_m

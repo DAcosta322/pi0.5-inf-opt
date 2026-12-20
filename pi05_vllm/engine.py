@@ -34,6 +34,9 @@ def engine_kwargs(
     gpu_memory_utilization: float = 0.3,
     **overrides: Any,
 ) -> dict[str, Any]:
+    # PI05_GPU_MEMORY_UTILIZATION overrides every caller's fraction: on a 24 GB L4 (bench/proxy_job.sh, 2026-12-19)
+    # the default 0.3 is less than the 6.3 GB of weights.
+    gpu_memory_utilization = float(os.environ.get("PI05_GPU_MEMORY_UTILIZATION", gpu_memory_utilization))
     kw: dict[str, Any] = dict(
         model=model,
         runner="pooling",

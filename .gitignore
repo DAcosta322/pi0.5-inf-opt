@@ -18,22 +18,40 @@ htmlcov/
 venv/
 .cache/
 
-# Local configuration and logs
+# Local configuration, logs, and runtime IPC sockets
 .env
 .env.*
 !.env.example
 *.log
+*.sock
 
 # Downloaded datasets and model checkpoints
 /data/
 /checkpoints/
 
-# Generated run outputs; keep the project reports and the small tables the code reads at run time
-# (kernel tile tables, and the derivative lane's size scale)
+# Generated run outputs; keep the project reports, runtime tables (preset manifest, kernel profiles,
+# tile tables, derivative size scale), calibrated roofline, and headline verification summaries
 /results/*
 !/results/*.md
+!/results/manifest.json
+!/results/roofline.json
 !/results/tuned_*.json
 !/results/derivative_size_sd.json
+!/results/profiles/
+/results/profiles/*
+!/results/profiles/*.json
+!/results/j1_libero/
+/results/j1_libero/*
+!/results/j1_libero/ni_clean_1000.json
+!/results/j1_libero/ni_perturbed_480.json
+!/results/r1_test9_j1/
+/results/r1_test9_j1/*
+!/results/r1_test9_j1/scored/
+/results/r1_test9_j1/scored/*
+!/results/r1_test9_j1/scored/table.json
+!/results/j1_eval/
+/results/j1_eval/*
+!/results/j1_eval/*.json
 
 # Machine-specific LIBERO config (absolute paths), written by scripts/setup_envs.sh libero
 /envs/libero/config/

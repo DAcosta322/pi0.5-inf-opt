@@ -11,6 +11,10 @@ a lever keeps the policy's response to such inputs, not whether the policy itsel
   noise       additive Gaussian noise, std 6 intensity levels
   crop        random 88% x 88% window (same aspect), resized back to the full frame
   jpeg        JPEG round trip at quality 35
+
+Scene changes (2026-12-19), kept apart in SCENE_KINDS so that KINDS, and every gate result built on it, stay as they were:
+  paste       a crop of another episode's frame (a third of the height, a quarter of the width) pasted at a random place into one camera
+              chosen at random (paste_observation; the same camera of the other frame): something appears, as sharp as the rest
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import io
 import numpy as np
 
 KINDS = ("brightness", "contrast", "blur", "noise", "crop", "jpeg")
+SCENE_KINDS = ("paste",)
 CAMERA_KEYS = ("observation/exterior_image_1_left", "observation/wrist_image_left")
 LIBERO_CAMERA_KEYS = ("observation/image", "observation/wrist_image")
 
@@ -63,3 +68,20 @@ def perturb_observation(obs: dict, kind: str, seed: int, keys: tuple[str, ...] =
     for key in keys:
         out[key] = perturb_image(obs[key], kind, rng)
     return out
+
+
+def paste_observation(obs: dict, donor: dict, seed: int, keys: tuple[str, ...] = CAMERA_KEYS) -> dict:
+    """SCENE_KINDS' paste: one camera (chosen by seed) gets a crop of the donor's same camera, a third of the height and a quarter of the
+    width of the frame, from a random place of the donor to a random place of the frame. The other camera is unchanged."""
+    rng = np.random.default_rng(seed)
+    key = keys[int(rng.integers(len(keys)))]
+    x, d = np.asarray(obs[key]), np.asarray(donor[key])
+    if x.dtype != np.uint8 or x.ndim != 3 or d.shape != x.shape:
+        raise ValueError(f"paste: frame {x.dtype} {x.shape}, donor {d.shape}")
+    h, w = x.shape[:2]
+    ch, cw = h // 3, w // 4
+    sy, sx = int(rng.integers(0, h - ch + 1)), int(rng.integers(0, w - cw + 1))
+    ty, tx = int(rng.integers(0, h - ch + 1)), int(rng.integers(0, w - cw + 1))
+    y = x.copy()
+    y[ty : ty + ch, tx : tx + cw] = d[sy : sy + ch, sx : sx + cw]
+    return {**obs, key: y}

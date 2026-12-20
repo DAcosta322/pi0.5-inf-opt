@@ -1562,6 +1562,34 @@ once with `bench/derivative_lane_score.py results/r1_test6_lane_i7 --ref results
 It passes if every R1 row passes in all three arms at the gate's own limits (the 0.045 cushion was only for choosing on dev). H2's and A17's own
 `test6` scores are reported beside it.
 
+### The derivative policy on `test6`: `i7` passes (2026-12-17, scored once)
+
+`data/droid101_test6.npz`: 512 frames, 8 episodes from each of 16 DROID 1.0.1 shards that no other split and no training set uses (16, 144, 272,
+400, 528, 656, 784, 912, 1040, 1168, 1296, 1424, 1552, 1680, 1808, 1937; checked against the training shards on the volume by the job itself), with
+the frame 1/15 s before each and the robot's earlier states; its own lossless ref and null arms (job `test6`). Lane samples from job `test6_pick`
+(`scripts/r1_sample_derivative_lane.py --data data/droid101_test6.npz`), A17's samples from job `test6`, every setting as fixed at 18:10, scored
+once by `bench/derivative_lane_score.py` at 19:17:
+
+| arm | falls back | largest shift bound | e_mean | e_p95 | ooc | spread | gripper cmd / switch | R1 |
+|---|---|---|---|---|---|---|---|---|
+| clean | 19.1% | 0.025 (j7) | 0.0105 | 0.044 | +1.39 | 0.979-0.994 | 0.28 / 0.55 | **PASS** |
+| both frames changed | 14.2% | 0.035 (j7) | 0.0091 | 0.038 | +0.55 | 0.971-0.986 | 0.24 / 0.59 | **PASS** |
+| only the newest changed | 90.3% | 0.042 (j1) | 0.0110 | 0.038 | +1.01 | 0.963-0.977 | 0.18 / 0.59 | **PASS** |
+
+On the same frames A17 alone passes (largest shift bound 0.029 clean, 0.044 perturbed) and H2 fails (0.051 perturbed, j6); see "Strict 5 ms,
+confirmation". **This is the project's first prepared result with a held-out R1 pass.** What it is and is not:
+- Prepared, not strict: on a call only SigLIP's first 14 layers see the newest frame. Everything after them, and the original model's actions, come
+  from the frame before, through a derivative taken between the two frames. The derivative is the small model's (`i7`), not the original's.
+- About one call in five on unchanged frames, and nine in ten when the newest frame changes suddenly, falls back to A17 and runs the whole strict model.
+- Latency with `i7`'s own weights (job `dl_i7`, RTX, 15 Hz, both checks on): a call that does not fall back 1.47 ms p50 / 1.66 p99 (1.43 / 1.47
+  back to back); one that falls back to A17 9.75 / 10.0, for the images or for the size alike. So the median call takes 1.5 ms and the mean about
+  3.0 ms on unchanged frames (19% fall back) and 2.7 ms when both frames change (14%); with a sudden change it is A17's latency. `dl_i5a` (`i5`'s
+  weights, same shapes) had measured 1.38 / 1.59 and 9.6 / 10.0 in another container.
+- The preparation (54.4 ms p50, 59.7 p99, job `dl_i7`: the original's 10 steps 12.7, S's first layers 1.3, S forward and expert backward 17.3,
+  eigenvectors 0.35, prefix backward 21.6) must finish within the 67 ms between frames; at 30 Hz it would not.
+- 8 directions in the lane are 0.043 from the exact PyTorch derivative (64 directions: 0.026) for a correction of size 0.215.
+- One held-out set; dev was used to choose the size limit 1.85 among five, and `i5` and `i7` among the runs tried.
+
 **The engine lane (`pi05_vllm/derivative_lane.py`, `bench/derivative_lane_bench.py`, job `dl_f3`, RTX, `f3`'s weights, 8 directions).** SigLIP's 14 layers
 in FP8 and J's product in one CUDA graph, the rest in NumPy on the CPU:
 
@@ -1701,7 +1729,7 @@ fc2; the best split-K tile reached 16.3. a12b's 15.6 us for split-K had no bias 
   shift 0.048, e_mean 0.0114; perturbed 0.040, 0.0087), so the lane uses padding alone.
 - **Latency (ladder, H2, off / on / off / on in one container):** p50 8.64 / 8.50 / 8.65 / 8.50 ms, p99 9.06 / 8.78 / 8.91 /
   8.76; vision 2.38 -> 2.23 ms; 754 graph nodes either way. **-0.14 ms.**
-- On in `bench/kernel_flags.sh` since 2026-12-17 12:15, with the other session's agreement; latencies measured before then ran
+- On in `bench/kernel_flags.sh` since 2026-12-17 12:15; latencies measured before then ran
   without it (`PI05_VIT_FC2_PAD=0` restores that).
 
 ## Strict 5 ms, stage 2: H2's head retrained under the deployed numerics (job a13, 2026-12-17)
@@ -1787,8 +1815,22 @@ retrained for this stack).
 H2 8.53 ms p50 / 8.78 p99; **A17 8.23 / 8.48** (vision 2.23, prefix 4.59, denoise 1.31 ms). Against H2 as confirmed before
 today (8.64 ms without the fc2 padding) the strict line is 0.41 ms faster. A17 trades a little energy (e_mean 0.015 /
 0.012 against 0.011 / 0.010) and ooc (2.2 against 1.6, limit 3) for a much lower shift bound (0.033 / 0.039 against
-0.048 / 0.044), the row that limited H2 on every set. One held-out set; A17 has not been scored on test, test2, test3 or
-test4.
+0.048 / 0.044), the row that limited H2 on every set. A17 has not been scored on test, test2, test3 or test4.
+
+**A second held-out set: the sixth test set `test6` (job test6, 2026-12-17 evening).** 512 frames, 8 episodes from each of
+16 more unused shards (16, 144, 272, 400, 528, 656, 784, 912, 1040, 1168, 1296, 1424, 1552, 1680, 1808, 1937), its own
+lossless ref and null arms. A17 was fixed before the set existed; nothing was tuned on it. Scored in job test6, which
+built the set for the derivative policy (`results/r1_test6_a17/scored/table.json`, `results/r1_test6_h2/scored/table.json`):
+
+| arm | subset | largest shift bound | e_mean | e_p95 | ooc | spread | R1 |
+|---|---|---|---|---|---|---|---|
+| H2 | clean | 0.047 (j6) | 0.0111 | 0.043 | 1.49 | 0.973 | PASS |
+| H2 | perturbed | **0.051** (j6) | 0.0085 | 0.032 | 0.71 | 0.970 | fail (shift) |
+| **A17** | clean | 0.029 (j4) | 0.0136 | 0.052 | 2.05 | 0.974 | **PASS** |
+| **A17** | perturbed | 0.044 (j1) | 0.0110 | 0.038 | 1.11 | 0.970 | **PASS** |
+
+**A17 passes both held-out sets it has been scored on (test5, test6).** H2 misses test6's perturbed shift row narrowly, as it
+missed test2's clean one; it now passes 4 of 6 sets.
 
 **What the strict plan bought (stages 0-3, about $64):** 8.64 -> 8.23 ms. Measured but not worth building: 64-row FP8
 tiles, FA4 / FlashInfer prefix attention, group scales (none saves 0.1 ms at 560-576 rows); NVFP4 MLPs (0.44 ms at most on
@@ -1797,6 +1839,553 @@ ceilings: NVFP4 MLPs trained under their numerics (-0.44 ms), a one-pass expert 
 before numerics-aware training), skip:3 (-0.27 ms). Together about 6.9 ms; 5 ms strict would also need far fewer image
 tokens or a smaller SigLIP / Gemma, and every trained version of those failed R1 here (pooling 0.03-0.1 energy, the s1
 student 0.25).
+
+## Strict 5 ms, stage 4: a one-pass expert and skip:3 under the deployed numerics (job a18, 2026-12-17 evening)
+
+Both levers were trained on A17's stack (`checkpoints/a14_s2`, FP8 artifact `q1v_a14_s2`) under its deployed numerics:
+`train_distill.py --weights q1v_a14_s2` (new) installs `pi05_train/fakequant.py` on the trained model, as
+`train_sampler.py` does for heads. The teacher views, the eval's reference (the original model, `--cache-model`) and the
+export use the reference weights. `bench/a18_check.py` checked one smoke export: all 685 tensors outside the expert equal
+a14_s2's bit for bit, and only the 126 adapted expert tensors changed. Targets were the original model's 8-sample caches
+on 126,624 frames, with two B200s side by side.
+
+- `a18_k1`: one expert pass, LoRA r32 on the expert, endpoint objective, energy weight 0.1, starting from a11_ak1's
+  adapters, at skip:2. It would save about 0.7 ms.
+- `a18_s3`: depth=skip:3, LoRA r256 on the k and v of the K/V-only layers 14-16, starting from a14_s2. It would save
+  0.27 ms.
+
+**Training dev metric** (`train_distill` eval: 128 dev frames, 16 samples, the trained sampler against the original's
+euler10; e_coef is R1's energy coefficient, whose mean R1 caps at 0.03):
+
+| run | sampler | step 0 | 3,000 | 12,000 | spread at 12,000 |
+|---|---|---|---|---|---|
+| `a18_k1` (one pass, FP8) | euler1 | 0.0248 | 0.0254 | 0.0235 | 0.98 |
+| `a18_s3` (skip:3, FP8) | euler10 | 0.098 | 0.035 | 0.032 | 1.07 |
+| a14_s2 (skip:2), probe, FP8 | euler10 | 0.0066 | | | 1.01 |
+| a14_s2 (skip:2), probe, bf16 | euler10 | 0.0046 | | | 1.01 |
+| a11_ak1 (one pass, bf16, skip:1, original model), its end | euler1 | | | 0.0150 | |
+
+- **The one-pass expert does not improve on A17's stack.** In 12,000 steps it stayed at 0.024-0.025, against 0.015 for
+  a11_ak1 in its own setting. a11_ak1 and its predecessors failed three test sets by small margins at that level (ooc,
+  shift), so a18_k1 would fail R1's ooc and e_mean rows. Its errors on this stack come from the prefix's K/V under skip:2
+  and FP8. A17's two passes plus a head absorb them; one expert pass with r32 adapters does not.
+- **skip:3 plateaus five times above skip:2.** Under the same FP8 metric a14_s2 scores 0.0066, so FP8 itself accounts
+  for only about 0.002. a18_s3 levelled off at 0.032 from step 6,000 on, with samples 7% too wide. A head cannot absorb
+  that: A17's head took a stack at 0.0066 to R1 e_mean 0.015.
+- **Stopped at 35 of 60-70 minutes (19:52)** on these curves, before the FP8 calibration and R1 arms, to save budget.
+  The adapters are saved at step 12,000 (`results/train/a18_k1`, `results/train/a18_s3`). Neither was exported. The go
+  rules in the job header were not reached, and no test frames were used.
+- **NVFP4 MLPs were not run.** They save at most 0.44 ms on this card, untrained they fail clean ooc (4.4 against 3), and
+  QAD of Gemma's MLPs (weights trained through NVFP4 rounding, then re-quantised) did not fit the budget.
+
+**Where the strict line ends:** A17, 8.23 ms p50, which passed test5 and test6. Each remaining lever on this model is
+small or fails R1:
+- wavefront expert pass: about 0.1-0.2 ms, lossless, not built;
+- NVFP4 MLPs: at most 0.44 ms, fails untrained;
+- one-pass expert, skip:3 and above: train short of the gate;
+- fewer image tokens, students: fail R1 by 2-10 times.
+
+Strict 5 ms on one RTX PRO 6000 would need a much smaller model trained to the original's distribution, which this
+project's budget did not reach. The low-latency result is the prepared derivative policy (REPORT, "The prepared track"),
+which does not compute everything from the newest frame.
+
+## A17 the default, the derivative policy an opt-in: fixes and checks (plan of 2026-12-19)
+
+Decided on 2026-12-19: **A17 is the production default** (`scripts/serve_openpi_ws.py --preset a17`). The derivative policy `i7` becomes an
+opt-in mode for one robot on its own GPU, which answers from A17 whenever the setting it was validated in does not hold (the call's frame
+exactly one frame after the prepared one, at 15 Hz, the prepare finished in time). The fixes: the frame-identity rule and the deadline rule
+(`pi05_vllm/derivative_rules.py`), the image-change check decided before the call with a compiled sharpness check that gives the same
+values (`pi05_vllm/change.py`), a leaner prepare, the per-patch change of SigLIP's states recorded on every call, the server's
+`--engine derivative` and its client (`pi05_vllm/derivative_serve.py`, `pi05_vllm/stream_client.py`), the frame-clock harness
+(`bench/derivative_clock.py`), the roofline (`bench/roofline.py`), runs on L4 and L40S, and the checks below. Results follow the rules.
+
+### Rules written before the data (2026-12-19, 08:57)
+
+**The scene arms and the scene fallback.** Two new dev arms show the policy changes in *what is in the scene*, which the image-change
+check cannot see (`pi05_train/train_bridge.scene_pairs`; apart from the six gate kinds, so every earlier result stands):
+- **jump**: 128 dev frames (every 4th clean frame, the first 128); the prepare runs on the frame 7 steps (0.47 s) before the newest
+  (`data/droid101_dev_prev7.npz`) as if it were the frame just before. Its states, prompt and prediction are the clean pair's, so the
+  scene jumps and the robot's state does not. Reference, null and A17 samples: R1's clean ones of the newest frame.
+- **paste**: the same 128 frames, the newest with a crop of a frame half the set away from another episode pasted into one camera (chosen
+  by seed; a third of the height, a quarter of the width, from a random place to a random place; `pi05_vllm/perturb.paste_observation`),
+  the earlier frame unchanged. Its own lossless reference, null and A17 samples (`scripts/r1_sample.py --kinds paste --no-clean`).
+- `i7` with its fixed rules (image change 0.05, size 1.85, A17 as the fallback) is scored on both. **If every R1 row passes and every
+  shift bound is at most 0.045 in both** (the cushion its size limit was chosen with), no scene fallback is added.
+- Otherwise a scene fallback is chosen on dev as the size limit was: statistic `max`, `top8` or `mean` of the per-patch ratio
+  |h(newest) - h(earlier)| / |h(earlier)| at SigLIP layer 14 of the call (`derivative_rules.scene_stat`, the larger camera's value);
+  limit at the 99th, 98th, 95th, 90th, 85th or 80th percentile of that statistic on the clean dev frames. The pick is the combination
+  with the fewest extra fallbacks on clean frames for which every R1 row passes in all five arms (clean, both changed, only the newest
+  changed, jump, paste) and every shift bound is at most 0.045, at size limit 1.85 (`bench/derivative_lane_score.py --scene-stats
+  max,top8,mean --scene-limits p99,p98,p95,p90,p85,p80`). The statistic of the three existing arms comes from a one-sample pass of the
+  lane over the same frames (`--scene-from`; the change of the states depends on the images only, not on the noise).
+- If none qualifies, there is no scene fallback, and README states the blind spot. If the pick adds more than 10 points of fallbacks on
+  clean frames, that is reported: a learned failure predictor (the plan's option B) is not part of this plan.
+
+**LIBERO, the design with the exact derivative** (`pi05_vllm/derivative_libero.py`, `bench/libero_deriv_job.sh`):
+- The policy: at each replan, `pi05_libero`'s own 10 steps on the observation one step earlier plus its exact derivative times the change
+  of SigLIP's state before layer 14 (`pi05_train/derivative.py`: fp32, central differences). LIBERO's prompt has no state tokens, so
+  there are no state terms. Fallback: C4L (`schedule=warp4s070,weights=q1v_libero,kernels=best,depth=skip:1,noise=1.03`, LIBERO's gated
+  lane) when the image change exceeds 0.05 (decided first) or the correction's size (its norm over the 5 executed actions and the 7
+  robot dims, normalized units) exceeds the limit. The client sends the earlier observation with the replan's request; in LIBERO the
+  simulator waits for the policy, so preparing a step earlier would change only the timing.
+- Size limit: from 50 libero_10 episodes from random placements (`--random-init`, seed base 100; never the evaluation's initial states)
+  with no size fallback, the limit at which the share of calls that fall back for either reason is 21.1%, `i7`'s share on clean dev
+  frames (`bench/libero/size_limit.py`).
+- Arms: a new lossless reference (Modal, Mesa renderer, seed base 0) and the derivative arm with that limit, paired on libero_10's 10 tasks
+  x 50 trials = 500 pairs (the same initial states and request seeds). `bench/libero/ni_libero.py`, margin 2 points: the estimate is the
+  mean over tasks of the paired difference in success (derivative - reference). **PASS** if both one-sided 95% lower bounds (normal and
+  bootstrap) are above -2 points; **FAIL** if the estimate itself is below -2 points; otherwise **INCONCLUSIVE** (500 pairs resolve about
+  2.5 points). If budget remains after the held-out sets, trials 50-99 (LIBERO's initial states again, new request seeds) are added
+  whatever the first 500 show, and the 1,000 pairs are the result. Per task, and the gripper's open/close switches per episode, are
+  descriptive only.
+- What it does not show: `i7` itself (its derivative comes from a small model and is worse than the exact one); the state terms (LIBERO
+  has none); camera frames (LIBERO renders). LIBERO has missed failures that R1 catches.
+
+**The held-out sets `test7` and `test8`.** Built only after every setting is frozen on dev, each from 16 DROID 1.0.1 shards no other split
+uses (checked against every training set and test-test6), 512 frames as `test6`, with the frames 7 steps earlier for the jump arm. A17
+passes a set if every R1 row passes on its clean and perturbed subsets. The opt-in passes a set if every R1 row passes in every arm (clean,
+both changed, only the newest changed, jump, paste) with its frozen rules (written here before the sets are built). Each set is scored
+once, and both results are reported whatever they show.
+
+### Amendment to the rules (2026-12-19, 13:05, before any 512-frame sample)
+
+**Why.** At 128 frames, R1's bounds are too wide for its limits. On the two scene arms the null (the lossless model against itself,
+other noise) fails the mean-shift row (jump 0.061, paste 0.053), and so does A17 alone (0.065, 0.070); see Phase 3 below. The rule of
+08:57 could therefore not be met by anything. The user chose to rebuild both scene arms on all 512 frames, the size R1's limits were set
+for.
+
+**The scene arms, 512 frames** (`scripts/r1_sample_derivative_lane.py --scene-frames 512`):
+- **jump:** all 512 clean dev frames, otherwise as written at 08:57. Reference, null and A17: R1's clean samples of the newest frame, the
+  clean arm that A17 passes.
+- **paste:** the same 512 frames, each with its own paste. The seed is the frame's index, as before, so the first run's 128 frames have
+  the same images. New reference, null and A17 samples (`scripts/r1_sample.py --kinds paste --no-clean --per-kind 512 --stride 1`).
+- **Scoring:** `i7` with its fixed rules is scored on both, then the scene fallback is chosen exactly as written at 08:57, with these
+  arms in place of the 128-frame ones. The 128-frame results stay in this report as the first run.
+- **Descriptive only:** the null and A17 alone on the paste set (the floor), and the opt-in against A17 on both arms.
+- **If A17 alone fails a row on the 512-frame paste set,** that is a finding about the production default and is reported to the user.
+  It does not change A17's held-out rule.
+
+**The held-out sets.** As written at 08:57, except that the jump and paste arms use all 512 frames of each set.
+- A17 passes a set if every R1 row passes on its clean and perturbed subsets; its jump and paste results are reported, descriptive only.
+- The opt-in passes a set if every R1 row passes in all five arms.
+
+### Frozen settings for the held-out sets (2026-12-19, 13:38, before `test7` and `test8` exist)
+
+Nothing below changes after this point; each set is scored once with it (`bench/heldout_job.sh`).
+- **A17, the production default:** `checkpoints/a14_s2` with `weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h` and the kernel
+  flags of `bench/kernel_flags.sh`, unchanged since 2026-12-17. Scored by `bench/score_r1_dir.sh` on its clean and perturbed subsets.
+- **The derivative opt-in, `i7`:**
+  - `checkpoints/i7`, 8 directions; the original model's lane `weights=q1v,kernels=best,schedule=euler10`; A17 as the fallback.
+  - Fallbacks, in order: "age" (no prepare on the frame just before, captured at most 1.5 periods earlier), "prompt"; then after the
+    call: "change" (image change above 0.05), "size" (correction size above 1.85, in `results/derivative_size_sd.json`'s units), "scene"
+    (`top8` above 0.784670233156407; `pi05_vllm/derivative_rules.SCENE_STAT`, `MAX_SCENE`).
+  - Scored by `bench/derivative_lane_score.py --limits 1.85 --scene-stats top8 --scene-limits 0.784670233156407` on five arms: clean,
+    both frames changed, only the newest changed (R1's frames), and jump and paste on all 512 frames.
+- **Pass rules:** as written at 08:57 and amended at 13:05. A17: every R1 row on its clean and perturbed subsets; its paste set,
+  descriptive. The opt-in: every R1 row in all five arms.
+- **Commands:** `scripts/modal_jobs.sh submit <set> bash bench/heldout_job.sh <set> prep`, then
+  `scripts/modal_jobs.sh submit <set>_pick bash bench/heldout_job.sh <set> pick i7 --scene-stats top8 --scene-limits 0.784670233156407`.
+
+### Results, phases 1, 2 and 4 (2026-12-19)
+
+**Phase 1: the opt-in at a 15 Hz frame clock** (job `clock`, `bench/clock_job.sh`, RTX PRO 6000). `bench/derivative_clock.py` sends the
+frames of six DROID-100 episodes on a 15 Hz clock, each arriving |N(0, 2 ms)| late, 1% dropped, with bursts of forced image-change
+fallbacks. The worker is the server's own (`DerivativeService`). Latency runs from a frame's arrival to its answer and includes any
+wait behind a prepare. Timing only: DROID-100 may overlap training episodes.
+
+| Run | Minutes | Answers | p50 | p90 | p99 | p99.9 | Max | Mean | Derivative answers | GPU busy |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A17 alone, a call every frame | 15 | 13,373 | 8.84 | 9.15 | 9.38 | 9.68 | 17.54 | 8.89 | - | 13% |
+| Opt-in, rules before 2026-12-19, every frame | 15 | 13,373 | 1.60 | 2.00 | 10.14 | 10.49 | 11.67 | 2.19 | 93.1% | 82% |
+| Opt-in, new rules, every frame | 45 | 40,104 | 2.04 | 2.29 | 10.43 | 10.72 | 25.03 | 2.54 | 92.1% | 82% |
+| Opt-in, new rules, a call every 8 frames | 15 | 1,670 | 2.20 | 9.08 | 10.97 | 28.98 | 100.77 | 3.04 | 89.1% | 11% |
+
+*Milliseconds from arrival.*
+
+- **Fallbacks.** Under the new rules, at a call every frame, the p50 from arrival by reason is:
+  - derivative 2.00 ms;
+  - "age" 8.79 ms;
+  - "change" 8.84 ms (9.98 under the old rules: deciding the check first saves 1.1 ms);
+  - "prompt" 8.75 ms;
+  - "size" 10.27 ms.
+- **Skipped prepares and overruns.** In 45 minutes:
+  - the deadline rule skipped 38 prepares;
+  - 392 were skipped because the frame before had been dropped;
+  - 0.32% of prepares were still running when the next frame arrived (overrun p50 0.79 ms, max 23.1 ms).
+- **The every-8 run's 100.8 ms maximum** is an answer that waited 99 ms behind a prepare that took 164 ms.
+  - Its prepares take 56.7 ms p50, against 53.7 ms when the GPU is busy every frame.
+- **The old benchmark's mode** (`--sanity`), as a cross-check:
+  - call 1.38 ms p50; job `dl_i7` measured 1.47 ms;
+  - call with both checks and no fallback: 1.42 ms;
+  - an image-change fallback decided first: 8.37 ms;
+  - prepare: 53.4 ms p50 and 54.8 ms p99.
+- **Derivative answers are 0.41 ms slower under the new rules** (2.00 against 1.59 ms p50).
+  - The sanity mode puts the change check, which now runs before the call, at 0.04 ms.
+  - The compiled check released the GIL to other threads; it now keeps it, and answers are timed part by part. Job `verify`, below,
+    shows where the rest goes: the check now runs before the call instead of beside it.
+- **GPU clock.**
+  - At a call every frame: 2,355-2,385 MHz, at most 63 °C, 420 W mean.
+  - The two mostly idle runs (A17 alone, every 8 frames) report a throttle reason on every one-second sample, at 2,310-2,347 MHz. Which reason was not recorded; the harness now records the masks.
+
+**The server end to end** (job `clock`, `bench/serve_e2e.py`; client and server in one container).
+- **A17 (`--preset a17`):**
+  - openpi's `WebsocketClientPolicy` receives the in-process lane's actions bitwise, for the same noise.
+  - At 15 Hz the round trip takes 9.51 ms p50, 10.50 ms p99 and 12.6 ms max (the server's part: 8.66 ms p50, 9.06 ms p99). **Pass.**
+- **Derivative: failed.**
+  - The 13 answers of the equality pass were bitwise equal to the in-process lane's. The first answer's reason differed, though: "prompt" served against "age" in process, because the label depended on what an earlier stream had left behind. `why_stale` now checks frame identity before the prompt.
+  - The 15 Hz pass answered all 600 calls from A17, and the check did not look at that. Seldom prepares (one every 1.6 s in the equality pass) take longer, and they had pushed the deadline rule's median up. From then on, the prepare after every fallback was skipped, so the next call fell back too, and no prepare ran to bring the median down.
+  - The rule now uses the 10th percentile of its window. After a deadline skip, the next prepare runs if one started on its frame's arrival would fit (`derivative_rules.PrepClock`). A GPU whose prepare never fits within a period is never forced.
+  - The check now requires at least 80% derivative answers in the 15 Hz pass. Job `verify` re-checks all of these changes (below).
+
+**The lane's reproducibility.**
+- **The failure.** Job `clock`'s `lane_equal` failed. On 4 dev frames the base actions were bitwise equal to job `dr1_i7`'s, but the
+  correction `lin1` was up to 0.0044 off, at a scale of 0.415.
+- **The bisect** (`bench/lane_repro.py`, the lane run as the R1 sampler runs it):
+  - the code at commit 5bbda6c reproduces `dr1_i7` bitwise, twice in one process;
+  - the new code does too once `change.warm()`, the Numba compile added to `DerivativeLane.__init__` that morning, is made a no-op.
+  - In the R1 sampler itself, though, removing the line changed nothing: job `verify`'s samples were bitwise the same as job `clock`'s.
+    So the history that reproduces `dr1_i7` is more than "no Numba compile before the first capture", and was not found.
+- **How large the effect is.** The graph's `J` depends on the process's history.
+  - In a process whose first prepare is on frame 0, the graph's `J` equals an eager computation's bitwise (`bench/lane_sensitivity.py`).
+    When frame 3 comes first, the two differ by 0.5% in the sum of |J| (`bench/lane_trace.py`).
+  - Moving one of `h1`'s 589,824 entries by one bf16 step changes all but 2 of `J`'s 4.7 million entries. The largest change is 5-6% of
+    `J`'s largest entry, and the sum of |J| moves by 0.1-0.2%.
+  - The differences between histories are of that size: up to 0.15% in the sum of |J| per frame.
+  - They are therefore the FP8 prefix backward's rounding, not a read of stale memory. Filling every free block of the pools and of
+    ordinary memory with 0xFF before each prepare and call changed nothing (`bench/lane_poison.py`). The prepare, the call and the original
+    model's graph replay in order on one stream.
+- **In R1's terms the effect is negligible.** Against `dr1_i7`'s samples:
+  - the action samples' mean (base + lin1, 64 per frame) moves by at most 0.26% of their spread (median 0.004%);
+  - their spread changes by at most 0.35%;
+  - R1's own mean shift (`scripts/dist_gate.py`: over the 8 executed rows, in units of the pooled sample sd) moves by at most 0.0009 on any
+    frame and 0.0002 over the 4 frames, against its 0.05 limit. The R1 results stand; they were not re-run.
+- **What changed.**
+  - `bench/lane_equal.py` now requires the base actions bitwise equal, and `lin1` bitwise equal or within 1% of the action samples' spread.
+    Job `verify`'s samples pass.
+  - `change.warm()` stays in `__init__`; it does not settle the history. The server against an in-process lane, on the same 13 answers:
+    bitwise equal in job `clock` (with the line), 1.2e-4 apart in job `verify` (without it), 1.2e-3 apart in a re-run (with it again).
+  - `bench/serve_e2e.py` now requires A17's answers within 1e-3 and the derivative's within 0.01 (robot units), and saves both. A wrong
+    noise or prepare moves an answer by 0.05 or more.
+
+**The afternoon fixes, re-checked** (job `verify`, `bench/verify_job.sh`, 12:16-12:37).
+- **CPU tests:** 92 passed.
+- **End to end: PASS.**
+  - The reasons of the 13 equality-pass answers match the in-process lane's, and the actions agree within 1.2e-4 (tolerance 1e-3; this
+    run was without `change.warm()`).
+  - At 15 Hz, 565 of 600 answers came from the derivative (94.2%), against 0 before. The rest fell back: 2 "age", 6 "change", 2
+    "prompt", 25 "size".
+  - The server's part takes 1.85 ms p50, 10.32 ms p99 and 10.87 ms max; the round trip 3.41 ms p50 and 11.92 ms p99.
+  - The server logged 616 prepares, none skipped for the deadline and none forced.
+- **Clock, new rules, a call every frame, 15 minutes:**
+  - from arrival: p50 1.99 ms, p90 2.26, p99 10.46, p99.9 10.73, max 19.8;
+  - 92.4% derivative answers, at 1.93 ms p50;
+  - 5 deadline skips, no forced prepare, overruns on 0.27% of frames;
+  - NVML: no throttle reason on any of 900 samples, 2,340-2,385 MHz.
+- **Where a derivative answer's time goes** (p50): the checks before the call 0.127 ms, the call 1.50 ms, the scene statistic 0.016 ms.
+  - The service's own work and the wait add about 0.3 ms. That part was not traced further.
+- **Keeping the GIL in the change check** brought derivative answers from 2.00 to 1.93 ms p50.
+- **The check decided first (fix 4A) does not pay for itself.**
+  - It saves 1.1 ms on image-change fallbacks: 8.84 ms against 9.98 ms under the old rules, on 1.7% of answers.
+  - It costs 0.127 ms on every answer that runs the call: derivative answers and size fallbacks. The plan estimated 0.05 ms.
+  - Under the new rules the opt-in's p99 is 10.46 ms and its mean 2.50 ms, against 10.14 and 2.19 under the old rules. The p99 lies among
+    the size fallbacks, which no check before the call can catch.
+  - The decisions are the same either way, so R1 is unaffected. Reported to the user, who chose to revert it: the check runs beside the
+    call again (`pi05_vllm/derivative_lane.py`, `call_or_full`), re-timed below.
+
+**The revert of fix 4A, re-checked** (job `verify2`, `bench/verify_job.sh 15 revert4a`, 13:06-13:23). The change check runs on the CPU
+while the GPU runs the call again; the decisions are the same.
+- CPU tests: 92 passed. End to end (`bench/serve_e2e.py`): PASS. The reasons match, A17's answers are bitwise equal to the in-process
+  lane's, the derivative's differ by 1.2e-4 at most, and the 15 Hz pass answers 93.5% from the derivative (server total 1.92 ms p50,
+  10.34 ms p99).
+- Clock, new rules, a call every frame, 15 minutes (`results/clock/new_every1_revert4a.json`), against the same run before the revert:
+
+| Answers | Share | Before: p50 / p99 / max | After: p50 / p99 / max |
+|---|---|---|---|
+| All, from arrival | 100% | 1.99 / 10.46 / 19.8 (p99.9 10.73, mean 2.50) | **1.63 / 10.27 / 12.4** (p99.9 10.62, mean 2.29) |
+| Derivative | 92.3% | 1.93 / 2.33 / 19.8 | 1.63 / 2.11 / 6.1 |
+| Image-change fallback | 1.6% | 8.86 / 9.26 / 10.5 | 10.04 / 11.62 / 12.4 |
+| Size fallback | 3.8% | 10.25 / 10.85 / 13.4 | 10.01 / 10.65 / 11.3 |
+| Age fallback | 1.9% | 8.78 / 9.15 / 11.6 | 8.66 / 9.11 / 9.8 |
+
+  - A derivative answer is 0.31 ms faster (p50) in this run, but only the check's 0.12 ms is dependable. The rest varies from run to
+    run: across the three runs of the afternoon, the call takes 1.42-1.51 ms p50 and the untraced rest of the answer 0.18-0.30 ms
+    (job `verify3`, below, has the revert too and 1.86 ms).
+  - The opt-in is back at its old rules' numbers (1.60 / 10.14 / 10.49 ms, mean 2.19) with the new rules' safety: frame identity, the
+    deadline rule, and A17 as the fallback.
+  - The GPU is 82% busy, the prepares take 53.7 ms p50 and 55.9 ms at most, 5 prepares were skipped by the deadline rule, none forced,
+    and 0.28% of frames overran (at most 4.6 ms). NVML: no throttle reason in 900 samples, 2,347-2,385 MHz.
+- `lane_equal` **failed** (`bench/lane_equal.py`): the base actions are bitwise equal, but `lin1`'s effect on the 4 frames' action samples
+  is 0.024 of their spread, against the check's 0.01. In R1's own units the drift is 0.026 on a frame and 0.0065 over the 4 frames, where
+  job `verify` had 0.0009 and 0.0002 with the same sampler code. See "The lane's run-to-run drift" below.
+
+**The opt-in as frozen, timed** (job `verify3`, `bench/verify_job.sh 15 frozen`, 13:41-13:58; the scene fallback on, `top8` above
+0.784670). CPU tests: 92 passed. End to end: PASS (reasons match; A17 and the derivative both bitwise equal to the in-process lanes this
+time; 94.2% derivative answers at 15 Hz, server total 1.99 ms p50). `lane_equal`: PASS.
+
+| Answers | Share | p50 | p99 | Max |
+|---|---|---|---|---|
+| All, from arrival | 100% | **1.90** | **10.45** | **12.8** (p90 2.23, p99.9 10.81, mean 2.47) |
+| Derivative | 92.2% | 1.86 | 2.26 | 4.3 |
+| Image-change fallback | 1.6% | 10.21 | 11.30 | 12.8 |
+| Size fallback | 3.8% | 10.22 | 10.81 | 12.6 |
+| Scene fallback | 0.06% | 10.15 | 10.62 | 10.6 |
+| Age / prompt fallback | 2.0% / 0.3% | 8.86 / 8.74 | 9.19 / 9.14 | 9.3 / 9.2 |
+
+- The scene statistic costs 0.046 ms p50 (`top8` sorts each camera's patches; `max` took 0.015). The rest of the 0.24 ms against job
+  `verify2` is the run-to-run variation above (call 1.51 ms, untraced rest 0.30 ms).
+- GPU 83% busy; prepares 54.0 ms p50, 55.7 ms at most; 16 deadline skips, none forced; 0.34% of frames overran. NVML: no throttle
+  reason, 2,377 MHz p50, 423 W mean.
+
+**The lane's run-to-run drift** (job `drift`, `bench/drift_job.sh`, 13:27-13:31). In each of 4 RTX containers: `bench/lane_repro.py` with
+the lane committed at 5bbda6c (`head`) and with today's (`new`, twice in one process), on `lane_equal`'s 4 dev frames. All 4 hosts
+had driver 620.70.10 (two VBIOS versions).
+- **Within a process the lane is repeatable:** today's lane gave bitwise the same samples twice in every container.
+- **Across processes it is not, with the old code or the new:**
+  - `lin1` lands in one of a few states, the same for both versions: 0.0019 off `dr1_i7`'s in 6 of the 8 runs and 0.0044 off in 2
+    (one `head`, one `new`). `new` and `head` in the same container agree bitwise in 2 containers and differ by 0.003 in the other 2.
+  - Neither version reproduces `dr1_i7` bitwise on these hosts. The earlier bisect's bitwise reproduction (above) held on its own host
+    only.
+  - The drift is therefore the lane's history and host dependence, not a change made today.
+- **Its size in R1's units, over every run so far** (the per-frame mean over samples and the 8 executed rows, over the pooled sd):
+  - 10 of 11 runs (jobs `clock` and `verify`, and the 8 of job `drift`): at most 0.00095 on a frame and 0.0002 over the 4 frames;
+  - job `verify2`: 0.026 on a frame and 0.0065 over the 4 frames, R1's limit being 0.05.
+  - How often a process lands that far off, and what that does over 512 frames, was not measured. A shift of 0.0065 on every frame
+    would use 13% of R1's margin. The held-out sets are sampled in new processes, so their results include this variation.
+- `bench/lane_equal.py` keeps its rule. It fails in a run like `verify2`; `bench/drift_job.sh` tells such a run from a code change.
+
+**Phase 3: the scene arms on dev** (job `scene`, `bench/scene_job.sh`, 12:40-12:49). `i7` with its fixed rules (image change 0.05, size
+1.85, A17 as the fallback), 64 samples per frame:
+
+| Arm | Frames | Fallback | Largest shift bound | Energy bound (mean / p95) | Out-of-cloud bound | Failed rows |
+|---|---|---|---|---|---|---|
+| Clean | 512 | 21.1% | 0.042 (j4) | 0.0118 / 0.049 | +1.53 | - |
+| Both frames changed | 768 | 20.9% | 0.032 (j1) | 0.0093 / 0.039 | +1.12 | - |
+| Only the newest changed | 768 | 90.2% | 0.035 (j1) | 0.0117 / 0.043 | +1.27 | - |
+| Jump | 128 | 78.6% | 0.078 (j4) | 0.0146 / 0.062 | +1.92 | mean shift |
+| Paste | 128 | 67.9% | 0.075 (j3) | 0.0222 / 0.128 | +2.47 | mean shift, spread |
+
+- **No scene fallback qualifies.** None of the 18 combinations of statistic (`max`, `top8`, `mean`) and limit (p99 to p80) passes
+  jump and paste. At `mean`'s 80th percentile, 10.7 points more of the clean frames fall back, and both arms still fail. Under the rule
+  written at 08:57 there is therefore no scene fallback.
+- **The rule could not be met by anything: my error in writing it.** At 128 frames, R1's bounds are about twice as wide as at the 512
+  frames its limits were set for (`bench/subset_gate.py`, `results/check/{jump,paste}_gate_{null,a17}.json`):
+  - the null (the lossless model against itself, other noise) fails the mean-shift row on both arms: jump 0.061 (grip), paste 0.053 (j6);
+  - A17 alone fails it too: jump 0.065 (j2), paste 0.070 (j3). (On paste its spread ratio, 0.954, failed the 0.95 limit as first
+    scored; A17's own rule as a sampler head, 0.80-1.05 (`--step-reduction`, as R1's tables apply it), passes it. Corrected at 14:10.)
+- **Against A17 on the same frames, the opt-in is worse where the scene changes.** This is the blind spot:
+  - pasted objects: energy p95 bound 0.128 against A17's 0.053, out-of-cloud +2.47 against +1.31 points. The image-change check passes
+    32% of these calls to the derivative;
+  - jumps: shift 0.078 against 0.065, out-of-cloud +1.92 against +1.55.
+- **A17 on pasted objects** narrows the action distribution (spread ratio 0.954, where the null gives 1.000), as it does on clean frames
+  (0.96-0.97). Its own spread rule as a sampler head (0.80-1.05) allows that.
+- **What the held-out rule needs.** The opt-in's rule for `test7` and `test8` (every R1 row in all five arms) inherits the same flaw: on
+  128-frame scene arms it fails whatever the opt-in does. Amended before any 512-frame sample (above, 13:05): both arms are rebuilt on
+  all 512 frames.
+
+**Phase 3, second run: 512-frame scene arms** (job `scene512`, `bench/scene_job.sh i7 512`, 13:06-13:19, under the amendment of 13:05).
+
+`i7` with its fixed rules (image change 0.05, size 1.85, A17 as the fallback), no scene fallback:
+
+| Arm | Frames | Fallback | Largest shift bound | Energy bound (mean / p95) | Out-of-cloud bound | Failed rows |
+|---|---|---|---|---|---|---|
+| Clean | 512 | 21.1% | 0.042 (j4) | 0.0118 / 0.049 | +1.53 | - |
+| Both frames changed | 768 | 20.9% | 0.032 (j1) | 0.0093 / 0.039 | +1.12 | - |
+| Only the newest changed | 768 | 90.2% | 0.035 (j1) | 0.0117 / 0.043 | +1.27 | - |
+| Jump | 512 | 79.4% | 0.033 (j2) | 0.0214 / 0.076 | **+3.28** | out of cloud |
+| Paste | 512 | 70.7% | **0.050** (j2) | 0.0251 / 0.094 | +2.01 | - (shift at the limit) |
+
+- **At 512 frames the gate works as intended.** On the paste set, the null passes (shift 0.026, energy 0.0006 / 0.015) and so does
+  A17 alone (shift 0.037, energy 0.015 / 0.053, out-of-cloud +1.81, spread 0.968 within [0.959, 0.977]). On the jump frames, A17 alone
+  also passes (shift 0.031, energy 0.015 / 0.052, out-of-cloud +2.15). The 128-frame first run's failures of the null and of A17 were
+  its size. A17's spread ratio, 0.954 there, is 0.968 here; it passes both A17's own rule as a sampler head (0.80-1.05) and the 0.95
+  limit.
+- **Without a scene fallback the opt-in fails jump** (out-of-cloud +3.28 against the limit of 3 points), and its paste shift bound sits
+  at the limit. Against A17 on the same frames it is clearly worse on both: energy p95 0.076 and 0.094 against 0.052 and 0.053.
+- **The scene rule's choice** (as written at 08:57): `top8` (the mean of the 8 patches whose SigLIP layer-14 state changed most,
+  relative to the earlier frame's, the larger camera's value) above **0.784670**, its 98th percentile on the clean dev frames. It adds
+  0.29% fallbacks on clean frames. Of the 18 combinations, 15 pass every row in all five arms and 11 of those also keep every shift
+  bound at or under 0.045; this is the one of the 11 with the fewest extra fallbacks. With it:
+
+| Arm | Fallback | Largest shift bound | Energy bound (mean / p95) | Out-of-cloud bound | Spread interval | R1 |
+|---|---|---|---|---|---|---|
+| Clean | 21.4% | 0.042 (j4) | 0.0117 / 0.049 | +1.51 | [0.980, 1.003] | PASS |
+| Both frames changed | 21.2% | 0.031 (j1) | 0.0093 / 0.039 | +1.12 | [0.966, 0.980] | PASS |
+| Only the newest changed | 90.3% | 0.035 (j1) | 0.0117 / 0.043 | +1.27 | [0.958, 0.972] | PASS |
+| Jump | 86.2% | 0.029 (j2) | 0.0175 / 0.058 | +2.36 | [0.966, 0.983] | PASS |
+| Paste | 96.9% | 0.039 (j1) | 0.0149 / 0.052 | +1.77 | [0.959, 0.977] | PASS |
+
+- **What the scene fallback does.** It sends 96.9% of the paste calls and 86.2% of the jump calls to A17, against 70.7% and 79.4% with
+  the image-change and size checks alone, at 0.29% more fallbacks on unchanged frames. The opt-in then has no remaining dev blind spot
+  among these arms, but only because most scene changes go to A17: where the scene changes, it is A17.
+- **The choice is not robust.** The results are not monotone in the limit. `top8` at its 95th percentile (1.9% extra) passes every row
+  but has a shift bound over 0.045, while its 98th and 90th percentiles qualify. `mean` fails a row at its 98th percentile and passes at
+  its 99th. The held-out sets judge the pick as it is.
+
+**Phase 2: L4 and L40S** (job `proxy`, `bench/proxy_job.sh`, both sm_89). Latency in ms, p50, 500 back-to-back calls. "Tuned" means the
+kernel flags of `bench/kernel_flags.sh`; their tiles were tuned on the RTX PRO 6000. The fast lane is the lossless baseline. `bench/aot_check.py` compiles every Triton kernel for sm_89.
+
+| GPU | A17, tuned | A17, plain | Fast lane, tuned | Fast lane, plain | A17 stages, tuned (vision / prefix / denoise) |
+|---|---|---|---|---|---|
+| RTX PRO 6000 (job `a17_h`) | 8.21 | - | - | - | 2.23 / 4.56 / 1.29 |
+| L40S | 21.34 | 24.71 | 31.75 | 29.26 | 2.99 / 15.95 / 2.29 |
+| L4 | 62.06 | 73.90 | 127.25 | 115.87 | 9.62 / 47.14 / 6.41 |
+
+- **On sm_89, A17's FP8 prefix is no faster than the bf16 prefix** of the fast lane (L40S 15.95 ms against 14.3-14.6 ms).
+  - The flags help A17 (-3.4 ms and -11.8 ms) but slow the fast lane (+2.5 ms and +11.4 ms).
+- **Only A17 with the tuned flags fits the L4's 15 Hz frame period.**
+  - Paced at 15 Hz, A17 tuned had no late starts.
+  - A17 plain and the fast lane started late on 198 or 199 of 200 frames.
+- **The derivative on the L40S.**
+  - Calls take 2.0 ms p50, and prepares 98 ms (tuned flags) to 101 ms (plain), more than the 66.7 ms period.
+  - Under the deadline rule every prepare is therefore skipped, and every call goes to A17 (23.4 ms at 15 Hz in the benchmark's fallback mode).
+
+**The roofline** (`bench/roofline.py`, `results/roofline.json`; run on a Modal CPU).
+- **Method.** Weight bytes and FLOPs per call come from the checkpoint's headers and the quantization artifacts. For each stage, the larger of bytes ÷ bandwidth and FLOPs ÷ peak is taken, and the stages are summed.
+- **A17's work.** It reads 3.12 GB of weights, 2.34 GB of them in FP8, and does 2.1 TFLOP in FP8 and 0.27 in bf16.
+- **A17's floor:**
+  - RTX PRO 6000: 3.16 ms (measured 8.21 ms, efficiency 0.385);
+  - L40S and L4: efficiency 0.216 and 0.222;
+  - Jetson AGX Thor T5000 (273 GB/s): 11.4 ms, or 17.2 ms counting activations;
+  - Orin 64GB, which has no FP8: 62.3 ms.
+- **Estimates from the measured efficiencies:** A17 on Thor 28.5-51.3 ms, on Orin 158-312 ms.
+- **The derivative's prepare**, scaled from the RTX by the ratios of compute and of bandwidth:
+  - L40S 73-98 ms (measured 98 ms);
+  - L4 220-282 ms;
+  - Thor 103-310 ms.
+  - It fits within the 15 Hz period only on the RTX PRO 6000.
+- **The lossless floor** on the RTX PRO 6000 is 9.37 ms.
+- **4 ms on a Jetson** would need a model that reads about 1 GB per call, and this project has none.
+
+**Phase 4: LIBERO, the design with the exact derivative** (job `libderiv`, `bench/libero_deriv_job.sh`, Modal, Mesa renderer).
+- **Setup.**
+  - The smoke test passed 4 of 4.
+  - The size limit, from 50 random-placement episodes (2,808 calls, 165 image-change fallbacks), is 0.2921: 21.1% of calls fall back for either reason, `i7`'s share.
+- **Result on libero_10 (500 pairs): PASS.**
+  - The reference succeeds in 92.8% of episodes and the derivative arm in 93.2%: +0.4 points, standard error 1.27.
+  - The one-sided 95% lower bounds are -1.69 points (normal) and -1.6 points (bootstrap), both above the -2-point margin.
+  - In 19 pairs only the reference succeeds; in 21, only the derivative arm.
+- **Per task, successes out of 50 (reference / derivative):** 49/48, 49/50, 47/48, 48/49, 48/49, 50/49, 45/46, 49/50, 34/30, 45/47.
+- **Calls:** of 28,183 calls, 79.6% were answered by the derivative, 14.3% fell back on size and 6.1% on image change.
+- **Descriptive only:**
+  - The gripper switches 5.89 times per episode under the derivative, against 5.09 for the reference.
+  - Episodes average 279.0 steps, against 275.9.
+- **Speed.** The server takes 219.6 ms per call with the fp32 exact derivative, against the reference's 20.8 ms: this is a closed-loop test, not a fast server.
+- **What it does not test:** `i7` itself, the state terms, or camera frames. See the rules above.
+
+### Results, phase 5: the held-out sets `test7` and `test8` (2026-12-19)
+
+Jobs `test7` and `test8` (`bench/heldout_job.sh <set> prep`, 13:38-14:01) built the sets after the settings were frozen at 13:38: 512
+frames each from 16 shards that no training set and none of the 7 existing sets use. Jobs `test7_pick` and `test8_pick` (14:07-14:33)
+sampled the opt-in's lane in 8 new processes per set and scored it once. Nothing was tuned on either set.
+
+**A17, the production default** (its rule: every R1 row on the clean and perturbed subsets; `bench/score_r1_dir.sh`):
+
+| Set | Subset | Largest shift bound | Energy bound (mean / p95) | Out-of-cloud bound | Spread (interval) | R1 |
+|---|---|---|---|---|---|---|
+| test7 | clean | 0.028 (j4) | 0.0147 / 0.050 | 1.64 | 0.963 [0.955, 0.971] | PASS |
+| test7 | perturbed | 0.043 (grip) | 0.0097 / 0.035 | 0.73 | 0.956 [0.947, 0.965] | PASS |
+| test8 | clean | 0.036 (j1) | 0.0145 / 0.048 | 1.59 | 0.966 [0.958, 0.974] | PASS |
+| test8 | perturbed | 0.046 (j1) | 0.0116 / 0.043 | 0.81 | 0.963 [0.953, 0.973] | PASS |
+
+- **A17 passes both.** It has now passed all four held-out sets it was scored on (test5 to test8), each scored once.
+- **On the 512-frame paste sets** (descriptive), the null passes both. A17 passes both under its own spread rule as a sampler head
+  (0.80-1.05, `--step-reduction`), as it passes dev's. Under the 0.95 limit for configurations that keep all 10 steps, `test7`'s interval
+  (0.957, [0.9485, 0.966]) would miss by 0.0015; that check was first run without the flag, by my error, and corrected at 14:10.
+
+**The derivative opt-in `i7`, frozen settings** (`bench/derivative_lane_score.py --limits 1.85 --scene-stats top8 --scene-limits
+0.784670233156407`; its rule: every R1 row in all five arms):
+
+| Arm | test7: fallback, largest shift bound, energy (mean / p95), out-of-cloud, spread interval | R1 | test8: the same | R1 |
+|---|---|---|---|---|
+| Clean | 20.1%, 0.020 (j5), 0.0110 / 0.044, +1.18, [0.970, 0.984] | PASS | 23.6%, 0.042 (grip), 0.0111 / 0.043, +1.10, [0.973, 0.988] | PASS |
+| Both frames changed | 19.4%, 0.033 (grip), 0.0089 / 0.035, +0.80, [0.958, 0.972] | PASS | 19.9%, 0.028 (j1), 0.0087 / 0.035, +0.49, [0.965, 0.981] | PASS |
+| Only the newest changed | 90.8%, 0.041 (grip), 0.0100 / 0.036, +0.82, [0.950, 0.967] | PASS | 89.5%, 0.046 (j1), 0.0122 / 0.043, +0.74, [0.955, 0.973] | PASS |
+| Jump | 85.0%, 0.040 (j2), 0.0193 / 0.067, +2.07, [0.956, 0.975] | PASS | 85.5%, 0.033 (grip), 0.0152 / 0.055, +1.66, [0.962, 0.979] | PASS |
+| Paste | 96.5%, 0.035 (j4), 0.0150 / 0.046, +1.56, **[0.9483, 0.966]** | **fail (spread)** | 96.8%, 0.041 (grip), 0.0149 / 0.056, +1.59, [0.957, 0.975] | PASS |
+
+The scene fallback added 0.3% (test7) and 0.6% (test8) fallbacks on clean frames.
+
+- **The opt-in fails `test7` and passes `test8`.** On `test7` one row of 35 fails: the paste arm's spread, whose interval reaches 0.9483
+  against the limit of 0.95.
+- **The failure is its fallback's.** A17 answers 96.5% of those calls and narrows the spread by itself (0.957, [0.9485, 0.966] alone).
+  The opt-in is judged with the 0.95 limit, A17 with 0.80. Where the opt-in falls back most, its spread is A17's: `test7`'s
+  only-the-newest arm (90.8% fallback) sits exactly at 0.950 too.
+- **Its record on held-out sets:** `test6` passed (three arms, before the scene fallback), `test8` passed and `test7` failed by 0.0017 on
+  one row. The rules stay as frozen; nothing is re-scored.
+- **The run-to-run drift** of the lane (above) is part of these results: each set's lane samples came from 8 new processes.
+
+### The production table (2026-12-19)
+
+RTX PRO 6000. Latency runs from a frame's arrival at a 15 Hz clock (`bench/derivative_clock.py`, 15 minutes) where the clock measured it.
+Lossless and H2 were not run on the clock; their rows give the engine's own timing (`bench/ladder.py`, 1,000 calls) instead. GPU time per
+answer includes the opt-in's prepares. Robots per GPU is a throughput bound from GPU time alone: `floor(66.7 ms / GPU ms per answer)`
+for a call every frame, and `floor(8 x 66.7 ms / GPU ms)` on openpi's 8-step schedule. With k robots on one GPU, an answer can also wait
+behind up to k - 1 other robots' calls; no run here measured that.
+
+| Mode | p50 | p99 | p99.9 | Max | GPU ms per answer | GPU busy, every frame | GPU busy, every 8 frames | Robots per GPU (every frame / every 8) | Held-out R1 (each scored once) | Closed loop |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Lossless | 24.6 (engine) | - | - | - | about 24.6 | about 37% | about 5% | 2 / 21 | the reference | LIBERO's reference |
+| H2 | 8.53 (engine) | 8.78 (engine) | - | - | about 8.5 | about 13% | about 2% | 7 / 62 | 4 of 6 sets; misses test2 (clean) and test6 (perturbed) by 0.001 | not tested |
+| **A17, the default** | 8.84 | 9.38 | 9.68 | 17.5 | 8.8 | 13% | about 2% | 7 / 60 | **test5, test6, test7, test8: all pass** | not tested |
+| Opt-in `i7`, frozen settings, a call every frame | 1.90 | 10.45 | 10.81 | 12.8 | 55.7 | 83% | - | 1, by design | test6 PASS (three arms, before the scene fallback); test7 fail (1 of 35 rows: the paste arm's spread, A17's); test8 PASS | its design passes LIBERO (the exact derivative, not `i7`; 93.2% vs 92.8% over 500 pairs) |
+| Opt-in, a call every 8 frames (rules of 13:00, no scene fallback) | 2.20 | 10.97 | 28.98 | 100.8 | 59.2 | - | 11% | 1 | as above | as above |
+
+- **What A17 needs:** a GPU of this class. It takes 21.3 ms p50 on an L40S and 62.1 ms on an L4, and the roofline puts it at 28-51 ms
+  on a Jetson AGX Thor (Phase 2).
+- **What the opt-in needs:** one robot on its own RTX PRO 6000, 15 Hz, and a call on the frame right after a prepare. Where that does not
+  hold it answers with A17: on an L40S, where a prepare takes 98 ms, every call goes to A17.
+- **The opt-in's tail is A17's plus its own work.** p99 and above are its fallbacks: the call (1.5 ms) and A17 (8.4 ms) both ran. On the
+  8-step schedule a call can also wait behind a slow prepare (99 ms once in 15 minutes).
+
+## Standalone zero-vLLM EdgeEngine, multi-arch kernels, and production hardening (2026-12-20)
+
+Replaced the vLLM-coupled runtime with a standalone zero-vLLM edge engine (`pi05_vllm/edge/`, `vllm_imported: false` across every GPU
+and recipe), added multi-architecture Triton ops and profiles (`sm_87`, `sm_89`, `sm_110`, `sm_120`; 0 AOT failures and 0 B register
+spills), fixed the low-SM cooperative barrier deadlock in `ops/expert_attn.py::coop_ok()`, switched host synchronization to
+`torch.cuda.Event(blocking=True)` (`99% -> 2-9%` CPU), added GPU-side bilinear resize and zero-copy POSIX shared-memory IPC
+(`pi05_vllm/ipc_shm.py`), hardened `scripts/serve_openpi_ws.py` (single-session lock `1013`, drop-stale latest-frame queue, `/readyz`,
+optional `--auth-token`, payload/shape/finite validation), and retired `i7` to deprecated opt-in status.
+
+### Key kernel & latency findings (EdgeEngine, 15 Hz paced, `vllm_imported: false`)
+
+Switching `sm89_l4`, `sm89_l40s`, and `sm110_thor` from `torch._scaled_mm` (cuBLAS) to our split-K `TritonFp8Op` (`ops/w4a8.py::fp8_gemm`)
+eliminated the SM89 FP8 bottleneck, accelerating strict FP8 `A17` by **2.35x on L4** (`84.74 -> 36.04 ms`, `0/150` overruns at 15 Hz) and
+**2.06x on L40S** (`28.82 -> 14.02 ms`, beating the legacy vLLM L40S run of `21.3 ms`). On RTX PRO 6000, `QuackNvfp4Op` with deterministic
+`split_k=4` (`SERIAL`) on hybrid `q4nv_h` reached **7.63 ms GPU / 7.96 ms wall p50** (`11.4%` GPU busy at 15 Hz).
+
+| Preset / Mode | Deployed weights | RTX PRO 6000 GPU / Wall / WS p50 (busy) | L40S paced p50 (busy) | L4 (72W Thor BW proxy) paced p50 (overruns) | Calibrated Thor / Orin est. |
+|---|---|---|---|---|---|
+| **`a17` / `jetson-thor`** (`q1v`, FP8 + split-K `TritonFp8Op`) | 3.12 GB | 8.19 / 8.51 / 9.71 ms (12.3%) | 14.02 ms (21.1%) | 36.04 ms (0/150, max 37.28) | 27.6-37.6 ms (Thor) |
+| **`a17-w4a8`** (`q4a8_s3`, 12x `lin4` + 18x `int4_g128` + selective FP8) | 2.52 GB | 8.64 / 8.93 / 10.36 ms (13.0%) | 14.21 ms (22.0%, 15.27 WS) | 37.90 ms (0/150, 40.07 WS) | 24.7-31.8 ms (Thor) |
+| `a17-nvfp4` (`q4nv_h`, experimental opt-in) | 2.43 GB | 7.63 / 7.96 ms (11.4%) | - | - | ~28.3 ms (Thor) |
+| `jetson-orin` (`q4w16`, W4A16 no-FP8 fallback) | 1.93 GB | - | - | 68.83 ms | ~185 ms / 5.4 Hz (Orin) |
+
+### Co-located GPU contention at 15 Hz (`bench/contention_bench.py`, `results/j1_eval/contention_*.json`)
+
+Competing perception workload bursts (`810-2,589` bursts per window, verified `19-46%` actual GPU duty) on a separate CUDA stream while
+pi0.5 answers every frame at 15 Hz (`66.7 ms` deadline):
+
+| GPU | Preset | 0% Load p50 / p99 (missed) | ~20% Actual Load p50 / p99 (missed) | ~40% Actual Load p50 / p99 (missed) |
+|---|---|---|---|---|
+| RTX PRO 6000 | `a17` | 8.72 / 9.18 ms (0/200) | 9.87 / 10.22 ms @ 19.3% (0/200) | 10.95 / 11.42 ms @ 37.6% (0/200) |
+| RTX PRO 6000 | `a17-w4a8` | 9.25 / 9.81 ms (0/200) | 10.39 / 10.79 ms @ 19.4% (0/200) | 11.43 / 12.06 ms @ 36.4% (0/200) |
+| RTX PRO 6000 | `a17-nvfp4` | 8.28 / 8.77 ms (0/200) | 9.43 / 9.82 ms @ 19.3% (0/200) | 10.44 / 10.81 ms @ 37.2% (0/200) |
+| L40S | `a17` | 13.94 / 14.39 ms (0/150) | 15.34 / 17.28 ms @ 21.9% (0/150) | 18.30 / 18.62 ms @ 41.2% (0/150) |
+| L40S | `a17-w4a8` | 14.01 / 14.40 ms (0/150) | 15.87 / 17.24 ms @ 21.9% (0/150) | 17.74 / 18.58 ms @ 40.6% (0/150) |
+| L4 (72W TDP) | `a17` | 36.08 / 41.93 ms (0/150) | 49.45 / 53.34 ms @ 26.0% (0/150) | 65.54 / 70.30 ms @ 41.4% (39/150) |
+| L4 (72W TDP) | `a17-w4a8` | 36.93 / 38.67 ms (0/150) | 49.55 / 52.01 ms @ 23.4% (0/150) | 71.29 / 76.06 ms @ 45.9% (147/150) |
+
+### Fresh held-out DROID `test9` (16 disjoint shards, scored once) & LIBERO closed-loop (1,480 pairs)
+
+- **DROID `test9` (`results/r1_test9_j1/scored/table.json`, `EdgeEngine`, `head_dtype=bf16`):**
+  - **`a17`**: **PASS** (5/5 held-out sets `test5`-`test9`; clean `shift +0.038, e_mean 0.0141, ooc +1.75, switch 0.760`; perturbed `shift +0.028, e_mean 0.0106, ooc +0.63, switch 0.867`; 0 fails).
+  - **`a17-w4a8`** (passed dev R1 with 0 fails via exact-numerics BF16-Attn LoRA + selective FP8 `[2, 6, 11]`): clean **PASS** (`shift +0.042, e_mean 0.0194, ooc +2.19, switch 0.797`); perturbed 6/7 PASS (`shift +0.037, e_mean 0.0156, ooc +0.92`, missing only `switch` by `0.019` pts: `1.019` vs `1.000`).
+  - **`a17-nvfp4`** (experimental diagnostic): FAIL (`clean shift +0.068, ooc +3.14`; `perturbed shift +0.054`).
+- **LIBERO-10 paired non-inferiority (`--preset libero-w4a8`, standalone 4-bit `q4a8_f` `EdgeEngine`, Mesa renderer, `-2.0` pt margin):**
+  - **Clean (1,000 pairs, `results/j1_libero/ni_clean_1000.json`):** **PASS** — `93.40%` vs `92.20%` lossless (`+1.20` pts, `SE 0.93%`, lower bounds `-0.33` / `-0.30` pts, 49 arm-only vs 37 ref-only wins, `0` errors).
+  - **Perturbed (480 pairs across all 6 `perturb.py` kinds, `results/j1_libero/ni_perturbed_480.json`):** **PASS** — `94.79%` vs `91.67%` lossless (`+3.13` pts, `SE 1.27%`, lower bounds `+1.03` / `+1.04` pts, 27 arm-only vs 12 ref-only wins, `0` errors).
+- **End-to-end WebSocket parity (`bench/serve_e2e.py edge`, `results/j1_eval/e2e_*.json`):** **PASS** (`max_abs_diff = 0.0`, `bitwise_equal: true`) across RTX (`a17` 9.71 ms / `a17-w4a8` 10.36 ms RTT p50), L40S (15.27 ms RTT p50), and L4 (40.07 ms RTT p50).
+- **Preset manifest:** versioned in `results/manifest.json` (`pi05_vllm/manifest.py`) with SHA-256 digests; `a17` / `jetson-thor` are the formally-gated defaults, `a17-w4a8` and `a17-nvfp4` are opt-in.
 
 ## Where s1 loses its accuracy (bench/student_swap.py, CPU, 2026-12-16)
 

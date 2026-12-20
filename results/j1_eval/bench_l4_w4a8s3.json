@@ -1,0 +1,92 @@
+{
+  "device": {
+    "name": "NVIDIA L4",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 58,
+    "vram_mb": 22614.2
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/j3_w4a8h",
+    "action_horizon": 15,
+    "action_dim": 8,
+    "lossy": "weights=q4a8_s3_j3_w4a8h,kernels=triton,depth=skip:2,head=j3_h_w4a8h,head_dtype=bf16",
+    "lossy_digest": "0eafe325d475",
+    "arch_profile": {
+      "name": "sm89_l4",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l4.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 3139.3,
+    "quant_summary": {
+      "weights": "q4a8_s3_j3_w4a8h",
+      "formats": {
+        "lin4": 14,
+        "fp8_channel": 101,
+        "int4_g128": 36
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 30.87,
+  "peak_allocated_mb": 3944.2,
+  "cpu_util_pct_back_to_back": 2.0,
+  "stages_ms": {
+    "vision_embed": 9.315,
+    "prefix": 30.292,
+    "denoise": 5.682,
+    "total": 45.603
+  },
+  "wall_ms": {
+    "n": 200,
+    "mean": 46.344,
+    "p50": 46.195,
+    "p90": 47.474,
+    "p99": 48.322,
+    "p999": 48.487,
+    "max": 48.506
+  },
+  "gpu_ms": {
+    "n": 200,
+    "mean": 45.419,
+    "p50": 45.333,
+    "p90": 46.524,
+    "p99": 47.394,
+    "p999": 47.552,
+    "max": 47.557
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 150,
+    "mean": 38.107,
+    "p50": 37.895,
+    "p90": 39.15,
+    "p99": 39.383,
+    "p999": 39.416,
+    "max": 39.422
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 68.0,
+  "vllm_imported": false
+}

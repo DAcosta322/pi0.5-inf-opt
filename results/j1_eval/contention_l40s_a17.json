@@ -1,0 +1,107 @@
+{
+  "device": {
+    "name": "NVIDIA L40S",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 142
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/a14_s2",
+    "action_horizon": 15,
+    "action_dim": 8,
+    "lossy": "weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h,head_dtype=bf16",
+    "lossy_digest": "ecd27f3bb326",
+    "arch_profile": {
+      "name": "sm89_l40s",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l40s.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 3577.2,
+    "quant_summary": {
+      "weights": "q1v_a14_s2",
+      "formats": {
+        "fp8_channel": 151
+      }
+    },
+    "wait_mode": "event"
+  },
+  "hz": 15.0,
+  "period_ms": 66.67,
+  "runs": {
+    "duty_0.00": {
+      "competing_duty": 0.0,
+      "competing_bursts": 0,
+      "competing_burst_ms": 0.0,
+      "competing_gpu_ms": 0.0,
+      "competing_duty_actual_pct": 0.0,
+      "latency_ms": {
+        "n": 150,
+        "mean": 13.983,
+        "p50": 13.937,
+        "p90": 14.186,
+        "p99": 14.387,
+        "p999": 14.478,
+        "max": 14.49
+      },
+      "missed_deadlines": 0,
+      "deadline_pass_rate": 1.0
+    },
+    "duty_0.20": {
+      "competing_duty": 0.2,
+      "competing_bursts": 923,
+      "competing_burst_ms": 2.015,
+      "competing_gpu_ms": 2195.3,
+      "competing_duty_actual_pct": 21.9,
+      "latency_ms": {
+        "n": 150,
+        "mean": 15.735,
+        "p50": 15.34,
+        "p90": 16.873,
+        "p99": 17.277,
+        "p999": 17.324,
+        "max": 17.329
+      },
+      "missed_deadlines": 0,
+      "deadline_pass_rate": 1.0
+    },
+    "duty_0.40": {
+      "competing_duty": 0.4,
+      "competing_bursts": 1836,
+      "competing_burst_ms": 2.008,
+      "competing_gpu_ms": 4123.1,
+      "competing_duty_actual_pct": 41.2,
+      "latency_ms": {
+        "n": 150,
+        "mean": 17.932,
+        "p50": 18.299,
+        "p90": 18.453,
+        "p99": 18.622,
+        "p999": 18.793,
+        "max": 18.821
+      },
+      "missed_deadlines": 0,
+      "deadline_pass_rate": 1.0
+    }
+  }
+}

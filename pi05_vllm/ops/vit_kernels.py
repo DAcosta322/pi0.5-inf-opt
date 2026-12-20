@@ -579,6 +579,22 @@ def token_quant(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return q, s
 
 
+def vit_attention_sdpa(qkv: torch.Tensor, n_img: int, seq: int, heads: int, hd: int, scale: float, *,
+                       out: torch.Tensor | None = None) -> torch.Tensor:
+    """Pure-PyTorch SDPA fallback for SigLIP attention (zero vLLM dependency, any seq length)."""
+    import torch.nn.functional as F
+
+    d = heads * hd
+    q = qkv[:, :d].view(n_img, seq, heads, hd).transpose(1, 2)
+    k = qkv[:, d : 2 * d].view(n_img, seq, heads, hd).transpose(1, 2)
+    v = qkv[:, 2 * d :].view(n_img, seq, heads, hd).transpose(1, 2)
+    y = F.scaled_dot_product_attention(q, k, v, scale=scale).transpose(1, 2).contiguous().view(n_img * seq, d)
+    if out is not None:
+        out.copy_(y)
+        return out
+    return y
+
+
 def load_tuned_vit(path: str) -> None:
     """Winners of bench/tune_vit.py: {"gemm": {"N,K,FP8": cfg}, "group": {"N,K,out|in": cfg}, "attn": [bm, nw]}."""
     import json

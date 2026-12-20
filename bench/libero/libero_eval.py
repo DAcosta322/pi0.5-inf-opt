@@ -28,6 +28,10 @@ paired design:
   * --random-init: each trial starts from a new random placement (the environment seeded per trial from the
     request-seed scheme, then reset) instead of LIBERO's fixed initial states, so training frames collected this way
     never come from the evaluation's initial states.
+  * --send-prev (2026-12-19, the derivative policy's design on LIBERO): every request also carries the observation of the
+    step before ("prev/observation/image", "prev/observation/wrist_image", "prev/observation/state", processed as the
+    newest); the server's --engine libero-derivative prepares on it. Its replies carry "why", "size" and "change", kept
+    per episode ("why_counts", "sizes", "changes"). Every episode also records the gripper's open/close switches.
 Work is split into units of (suite, task, perturbation, block of --block trials); worker k of W runs units u with
 u % W == k.
 """
@@ -124,10 +128,13 @@ def main() -> None:
     p.add_argument("--record-jpeg", type=int, default=0, help="store recorded images as JPEG of this quality (0: raw)")
     p.add_argument("--random-init", action="store_true",
                    help="start each trial from a random placement instead of LIBERO's fixed initial states")
+    p.add_argument("--send-prev", action="store_true", help="send the step before's observation with every request")
     p.add_argument("--out", required=True, help="output directory (episodes.w<worker>.jsonl, appended)")
     args = p.parse_args()
 
     kinds = [k for k in (args.perturb or "").split(",") if k]
+    if kinds and args.send_prev:
+        p.error("--send-prev is for clean frames (the earlier frame would need the same perturbation)")
     perturb = load_perturb() if kinds else None
     if perturb is not None and any(k not in perturb.KINDS for k in kinds):
         p.error(f"--perturb takes kinds from {perturb.KINDS}, comma-separated")
@@ -182,10 +189,13 @@ def main() -> None:
             plan = collections.deque()
             t, chunk_idx, success, error = 0, 0, False, None
             rtt_ms, server_ms, video, rec = [], [], [], []
+            whys, sizes, changes, grip_last, grip_switches = collections.Counter(), [], [], None, 0
+            prev_obs = obs
             recording = args.record_every > 0 and trial < args.record_trials and kind is None  # clean frames only
             try:
                 while t < limit + args.num_steps_wait:
                     if t < args.num_steps_wait:
+                        prev_obs = obs
                         obs, _, _, _ = env.step(DUMMY_ACTION)
                         t += 1
                         continue
@@ -207,6 +217,14 @@ def main() -> None:
                             "prompt": prompt,
                             "seed": seed,
                         }
+                        if args.send_prev:  # the step before, processed as the newest (clean frames only)
+                            req["prev/observation/image"] = image_tools.convert_to_uint8(image_tools.resize_with_pad(
+                                np.ascontiguousarray(prev_obs["agentview_image"][::-1, ::-1]), 224, 224))
+                            req["prev/observation/wrist_image"] = image_tools.convert_to_uint8(image_tools.resize_with_pad(
+                                np.ascontiguousarray(prev_obs["robot0_eye_in_hand_image"][::-1, ::-1]), 224, 224))
+                            req["prev/observation/state"] = np.concatenate(
+                                (prev_obs["robot0_eef_pos"], quat2axisangle(prev_obs["robot0_eef_quat"]),
+                                 prev_obs["robot0_gripper_qpos"]))
                         if args.video_dir:
                             video.append(np.concatenate([img, wrist], axis=1))
                         if recording and chunk_idx % args.record_every == 0:
@@ -215,12 +233,21 @@ def main() -> None:
                         resp = client.infer(req)
                         rtt_ms.append((time.perf_counter() - tr) * 1e3)
                         server_ms.append(float(resp.get("server_timing", {}).get("infer_ms", float("nan"))))
+                        if "why" in resp:
+                            whys[str(resp["why"]) or "derivative"] += 1
+                            sizes.append(float(resp.get("size", float("nan"))))
+                            changes.append(float(resp.get("change", float("nan"))))
                         chunk = np.asarray(resp["actions"], dtype=np.float64)
                         if len(chunk) < args.replan_steps:
                             raise ValueError(f"policy returned {len(chunk)} actions, need {args.replan_steps}")
                         plan.extend(chunk[: args.replan_steps])
                         chunk_idx += 1
-                    obs, _, done_flag, _ = env.step(plan.popleft().tolist())
+                    action = plan.popleft()
+                    grip = bool(action[6] > 0)  # LIBERO: -1 opens, +1 closes
+                    grip_switches += int(grip_last is not None and grip != grip_last)
+                    grip_last = grip
+                    prev_obs = obs
+                    obs, _, done_flag, _ = env.step(action.tolist())
                     if done_flag:
                         success = True
                         break
@@ -236,8 +263,10 @@ def main() -> None:
                 "rtt_ms_p50": float(np.median(rtt_ms)) if rtt_ms else None,
                 "rtt_ms_p90": float(np.percentile(rtt_ms, 90)) if rtt_ms else None,
                 "server_ms_p50": float(np.nanmedian(server_ms)) if server_ms else None,
-                "server": server, "init": "random" if args.random_init else "fixed",
+                "server": server, "init": "random" if args.random_init else "fixed", "gripper_switches": grip_switches,
             }
+            if whys:
+                record.update({"why_counts": dict(whys), "sizes": sizes, "changes": changes})
             if rec:  # before the episode line: a resumed job skips recorded episodes
                 fdir = out_dir / "frames"
                 fdir.mkdir(exist_ok=True)

@@ -16,7 +16,7 @@ import sys
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--gpu", required=True, choices=("rtx", "rtxw", "b200", "cpu"))
+    p.add_argument("--gpu", required=True, choices=("rtx", "rtxw", "b200", "cpu", "l4", "l40s"))
     p.add_argument("--timeout", required=True, help="GNU timeout duration, e.g. 90m")
     p.add_argument("--log", required=True, help="the step's output file, relative to the working directory")
     p.add_argument("cmd", nargs=argparse.REMAINDER)

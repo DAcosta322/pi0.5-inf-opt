@@ -316,8 +316,15 @@ class TritonExpertAttention(ExpertAttention):
             self.coop = coop
 
     def coop_ok(self, config: AttnConfig | None = None) -> bool:
-        sp = (config or self.config).splits
-        return sp > 1 and self.head_dim % sp == 0 and (self.head_dim // sp) & (self.head_dim // sp - 1) == 0
+        c = config or self.config
+        sp = c.splits
+        if not (sp > 1 and self.head_dim % sp == 0 and (self.head_dim // sp) & (self.head_dim // sp - 1) == 0):
+            return False
+        # Cooperative split-K barrier spins until every CTA for a row-block arrives simultaneously;
+        # launching more CTAs than SMs deadlocks on smaller GPUs (L4 58 SMs, Jetson Thor 20 SMs, Orin 16 SMs).
+        m_blocks = triton.cdiv(self.horizon * self.num_heads, c.block_m)
+        sms = torch.cuda.get_device_properties(self.seqused_k.device).multi_processor_count
+        return m_blocks * sp <= sms
 
     def set_config(self, config: AttnConfig) -> None:
         """Change the tiling (before capturing a graph that uses it)."""

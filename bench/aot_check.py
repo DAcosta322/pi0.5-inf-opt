@@ -2,7 +2,9 @@
 memory and register-spill problems before a queued GPU job reaches them (ptxas ships with Triton).
 
   CUDA_VISIBLE_DEVICES= .venv/bin/python bench/aot_check.py [skinny_fused] [lane] [act_quant] [nodes]
+  AOT_ARCH=89 ...   another target (2026-12-19: sm_89, the L4 / L40S proxy GPUs of bench/proxy_job.sh)
 """
+import inspect
 import os
 import pathlib
 import re
@@ -16,7 +18,9 @@ import triton
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
 
-TARGET = GPUTarget("cuda", 120, 32)
+TARGET = GPUTarget("cuda", int(os.environ.get("AOT_ARCH", "120")), 32)
+# PDL (griddepcontrol) exists from sm_90 on; the lanes turn it off below that (fastpath: capability >= (9, 0)).
+PDL_CHOICES = (False, True) if TARGET.arch >= 90 else (False,)
 FAILS = []
 CUOBJDUMP = os.path.join(os.path.dirname(triton.__file__), "backends/nvidia/bin/cuobjdump")
 
@@ -37,6 +41,10 @@ def compile_kernel(fn, signature: dict, constexprs: dict, num_warps=4, num_stage
     for PyTorch tensors: without that, the compiled kernel (and its shared memory) can differ from the one that runs
     (job 1347: a tile compiled here at 88 KB needed 100 KB on the GPU)."""
     names = fn.arg_names
+    defaults = {k: v.default for k, v in inspect.signature(fn.fn).parameters.items()
+                if v.default is not inspect.Parameter.empty}
+    constexprs = {**{n: defaults[n] for n in names if n not in constexprs and n not in signature and n in defaults},
+                  **constexprs}  # a None default (an unused pointer) is a constexpr None, as at run time
     sig = {}
     for n in names:
         if n in constexprs:
@@ -77,11 +85,11 @@ def skinny_fused_cases():
     cases = []
     for name, (n, k, gelu) in shapes.items():
         cfg = sg.fused_config(n, k, gelu_mul=gelu)
-        for wfmt in ((0,) if name in ("qkv", "o") else (0, 1, 2)):
+        for wfmt in ((0,) if name in ("qkv", "o") else ((0, 1, 2) if TARGET.arch >= 89 else (0, 2))):
             if wfmt == 2 and not ((cfg.block_k <= 128 and 128 % cfg.block_k == 0) or cfg.block_k % 128 == 0):
                 print(f"skip {name} wfmt 2: block_k {cfg.block_k}")
                 continue
-            for pdl in (False, True):
+            for pdl in PDL_CHOICES:
                 cx = dict(BLOCK_M=16, BLOCK_N=cfg.block_n, BLOCK_K=cfg.block_k, WFMT=wfmt, NORM_IN=False,
                           GATED_RES=False, QKV_ROPE=False, NUM_Q_HEADS=8, HEAD_DIM=256, GELU_MUL=False, PDL=pdl,
                           PREFETCH=pdl, NCHUNK=128)
@@ -107,7 +115,7 @@ def lane_cases():
     from pi05_vllm.ops.dense_attn import DEFAULT_PREFIX_ATTN_CONFIG as pc
     from pi05_vllm.ops.expert_attn import _expert_attn_kernel
 
-    for pdl in (False, True):
+    for pdl in PDL_CHOICES:
         for res in (False, True):
             compile_kernel(pk._add_rmsnorm_kernel,
                            {"x_ptr": "*bf16", "res_ptr": "*bf16", "w_ptr": "*fp32", "out_ptr": "*bf16", "N": "i32",
@@ -120,7 +128,8 @@ def lane_cases():
         k = compile_kernel(_expert_attn_kernel, sig, dict(D=256, BLOCK_M=pc.block_m, BLOCK_N=pc.block_n,
                                                           SPLITS=pc.splits, M_PAD=4608 * 8, PDL=pdl,
                                                           PRELOAD=False, SUFFIX=15, PRE_BLOCKS=1,
-                                                          BALANCED=False, COOP=False, coop_ptr=None),
+                                                          BALANCED=False, COOP=False, coop_ptr=None,
+                                                          N_BIAS=0, BIAS_LOG2=0.0),
                            pc.num_warps, pc.num_stages, f"prefix attention (triton backend) pdl={pdl}")
         if k is not None and k.metadata.shared > 99 * 1024:
             FAILS.append("prefix attention shared memory")
@@ -136,9 +145,9 @@ def lane_cases():
             seen[key] = (est, c, bal or c.splits > 1)
     for _, c, bal in seen.values():
         k = compile_kernel(_expert_attn_kernel, sig, dict(D=256, BLOCK_M=c.block_m, BLOCK_N=c.block_n,
-                                                          SPLITS=max(c.splits, 2), M_PAD=4608 * 8, PDL=True,
+                                                          SPLITS=max(c.splits, 2), M_PAD=4608 * 8, PDL=TARGET.arch >= 90,
                                                           PRELOAD=False, SUFFIX=15, PRE_BLOCKS=1, BALANCED=bal,
-                                                          COOP=False, coop_ptr=None),
+                                                          COOP=False, coop_ptr=None, N_BIAS=0, BIAS_LOG2=0.0),
                            c.num_warps, c.num_stages, f"prefix attention sweep {tuple(c)} balanced={bal}")
         if k is not None and k.metadata.shared > 99 * 1024:
             FAILS.append(f"prefix attention sweep {tuple(c)} shared memory")
@@ -151,7 +160,7 @@ def nodes_cases():
     from pi05_vllm.ops.expert_attn import DEFAULT_NODES_ATTN_CONFIG as nc
     from pi05_vllm.ops.expert_attn import _nodes_attn_kernel
 
-    for pdl in (False, True):
+    for pdl in PDL_CHOICES:
         for bm, configs in sg.ROWS_SWEEP.items():
             for n, k, gelu in sg.TUNED_ROWS[bm]:
                 for cfg in configs if pdl else [sg.TUNED_ROWS[bm][n, k, gelu]]:
@@ -195,7 +204,7 @@ def nodes_sweep_cases():
                            {"q_ptr": "*bf16", "kv_ptr": "*bf16", "skv_ptr": "*bf16", "out_ptr": "*bf16", "wo_ptr": "*fp32",
                             "wml_ptr": "*fp32", "lock_ptr": "*i32", "seqlen_ptr": "*i32", "qk_scale_log2": "fp32"},
                            dict(ROWS=120, H=15, D=256, BLOCK_M=c.block_m, BLOCK_N=c.block_n, BLOCK_H=16, SPLITS=c.splits,
-                                NBLK=nblk, M_PAD=10 * nblk * c.block_m, PDL=True), c.num_warps, c.num_stages,
+                                NBLK=nblk, M_PAD=10 * nblk * c.block_m, PDL=TARGET.arch >= 90), c.num_warps, c.num_stages,
                            f"nodes attention sweep cfg={tuple(c)}")
         if k is not None:
             print(f"  shared memory {k.metadata.shared} B")
@@ -207,7 +216,7 @@ def nodes_sweep_cases():
 def act_quant_cases():
     from pi05_vllm.ops import act_quant as aq
 
-    for pdl in (False, True):
+    for pdl in PDL_CHOICES:
         for res in (False, True):
             compile_kernel(aq._add_rmsnorm_fp8_kernel,
                            {"x_ptr": "*bf16", "res_ptr": "*bf16", "w_ptr": "*fp32", "q_ptr": "*fp8e4nv",
@@ -235,7 +244,7 @@ def splitk_cases(full: bool = False):
         return cf.num_stages * (bm + (2 if gelu else 1) * cf.block_n) * cf.block_k
 
     for name, (n, k, gelu) in shapes.items():
-        for wfmt in (0, 1, 2):
+        for wfmt in ((0, 1, 2) if TARGET.arch >= 89 else (0, 2)):
             cfgs = sg.splitk_configs(n, k, wfmt, gelu) if full else [sg.splitk_config(n, k, wfmt, gelu)]
             cases = [(16, c) for c in cfgs]
             if wfmt in (0, 1):  # parallel-in-time passes (150 rows): default, largest coarse and fine candidates
@@ -246,7 +255,7 @@ def splitk_cases(full: bool = False):
                     cases += sg.rows_splitk_configs(n, k, wfmt, gelu, 150)
             for bm, cfg in cases:
                 ropes = (False, True) if name == "qkv" and cfg.block_n % 2 == 0 and 256 % cfg.block_n == 0 else (False,)
-                for pdl in ((True,) if full or bm > 16 else (False, True)):
+                for pdl in (((True,) if full or bm > 16 else (False, True)) if TARGET.arch >= 90 else (False,)):
                     for rope in ropes:
                         sig = {"a_ptr": "*bf16", "w_ptr": wtype[wfmt], "c_ptr": "*bf16", "wsc_ptr": "*fp32",
                                "ws_ptr": "*fp32", "lock_ptr": "*i32", "M": "i32", "N": "i32", "K": "i32",
@@ -284,6 +293,8 @@ def attn_cases(full: bool = False):
                 variants.append((True, True, nb, True, False))
             if coop_ok:
                 variants += [(True, True, 1, False, True), (True, True, 2, True, True), (False, False, 1, True, True)]
+        if TARGET.arch < 90:  # no PDL (and so no preload) below sm_90
+            variants = sorted({(False, False, 1, bal, coop) for _, _, _, bal, coop in variants})
         for pdl, pre, nb, bal, coop in variants:
             sg = dict(sig, coop_ptr="*i32") if coop else sig
             k = compile_kernel(_expert_attn_kernel, sg,
@@ -312,7 +323,7 @@ def vit_cases(full: bool = False):
               "fc2": (1152, 4304, None, dict(HAS_BIAS=True, ACT=0, HAS_RES=True)),
               "proj": (2048, 1152, False, dict(HAS_BIAS=True, ACT=0, HAS_RES=False))}
     for name, (n, k, fp8s, epi) in shapes.items():
-        for fp8 in ((False, True) if fp8s is None else (fp8s,)):
+        for fp8 in (((False, True) if TARGET.arch >= 89 else (False,)) if fp8s is None else (fp8s,)):
             for cfg in (vk.vit_configs(n, k, fp8) if full else [vk.vit_config(n, k, fp8)]):
                 t = "*fp8e4nv" if fp8 else "*bf16"
                 sig = {"a_ptr": t, "w_ptr": t, "c_ptr": "*bf16", "bias_ptr": "*bf16", "res_ptr": "*bf16",
@@ -326,26 +337,27 @@ def vit_cases(full: bool = False):
                                       div16=("M", "N", "K", "stride_am", "stride_wn", "stride_cm"))
                 if kern is not None and kern.metadata.shared > 99 * 1024:
                     FAILS.append(f"vit_gemm {name} {tuple(cfg)} shared memory")
-    # kernels=group: fc1 stores E4M3 codes with per-(row, 128 columns) scales; fc2 consumes them per K group
-    g = vk.GROUP
-    for name, (n, k, epi, mode) in {"fc1_group": (4304, 1152, dict(HAS_BIAS=True, ACT=1, HAS_RES=False), "out"),
-                                    "fc2_group": (1152, 4304, dict(HAS_BIAS=True, ACT=0, HAS_RES=True), "in")}.items():
-        cfg = vk.vit_config(n, k, True, quant_out=g if mode == "out" else 0, group=g if mode == "in" else 0)
-        sig = {"a_ptr": "*fp8e4nv", "w_ptr": "*fp8e4nv", "c_ptr": "*fp8e4nv" if mode == "out" else "*bf16",
-               "bias_ptr": "*bf16", "res_ptr": "*bf16", "as_ptr": "*fp32", "ws_ptr": "*fp32", "M": "i32", "N": "i32",
-               "K": "i32", "stride_am": "i32", "stride_wn": "i32", "stride_cm": "i32", "stride_qs": "i32",
-               "stride_as": "i32"}
-        c = dict(BLOCK_M=cfg.block_m, BLOCK_N=cfg.block_n, BLOCK_K=cfg.block_k, GROUP_M=cfg.group_m, FP8=True,
-                 EVEN_K=k % cfg.block_k == 0, QUANT_OUT=mode == "out", A_GROUP=g if mode == "in" else 0, **epi)
-        if mode == "out":
-            sig["qs_ptr"] = "*fp32"
-        else:
-            c["qs_ptr"] = None
-        kern = compile_kernel(vk._vit_gemm_kernel, sig, c, cfg.num_warps, cfg.num_stages,
-                              f"vit_gemm {name} cfg={tuple(cfg)}", div16=("M", "N", "K", "stride_am", "stride_wn",
-                                                                           "stride_cm"))
-        if kern is not None and kern.metadata.shared > 99 * 1024:
-            FAILS.append(f"vit_gemm {name} {tuple(cfg)} shared memory")
+    if TARGET.arch >= 89:
+        # kernels=group: fc1 stores E4M3 codes with per-(row, 128 columns) scales; fc2 consumes them per K group
+        g = vk.GROUP
+        for name, (n, k, epi, mode) in {"fc1_group": (4304, 1152, dict(HAS_BIAS=True, ACT=1, HAS_RES=False), "out"),
+                                        "fc2_group": (1152, 4304, dict(HAS_BIAS=True, ACT=0, HAS_RES=True), "in")}.items():
+            cfg = vk.vit_config(n, k, True, quant_out=g if mode == "out" else 0, group=g if mode == "in" else 0)
+            sig = {"a_ptr": "*fp8e4nv", "w_ptr": "*fp8e4nv", "c_ptr": "*fp8e4nv" if mode == "out" else "*bf16",
+                   "bias_ptr": "*bf16", "res_ptr": "*bf16", "as_ptr": "*fp32", "ws_ptr": "*fp32", "M": "i32", "N": "i32",
+                   "K": "i32", "stride_am": "i32", "stride_wn": "i32", "stride_cm": "i32", "stride_qs": "i32",
+                   "stride_as": "i32"}
+            c = dict(BLOCK_M=cfg.block_m, BLOCK_N=cfg.block_n, BLOCK_K=cfg.block_k, GROUP_M=cfg.group_m, FP8=True,
+                     EVEN_K=k % cfg.block_k == 0, QUANT_OUT=mode == "out", A_GROUP=g if mode == "in" else 0, **epi)
+            if mode == "out":
+                sig["qs_ptr"] = "*fp32"
+            else:
+                c["qs_ptr"] = None
+            kern = compile_kernel(vk._vit_gemm_kernel, sig, c, cfg.num_warps, cfg.num_stages,
+                                  f"vit_gemm {name} cfg={tuple(cfg)}", div16=("M", "N", "K", "stride_am", "stride_wn",
+                                                                               "stride_cm"))
+            if kern is not None and kern.metadata.shared > 99 * 1024:
+                FAILS.append(f"vit_gemm {name} {tuple(cfg)} shared memory")
     if full:
         return
     for cfg in vk.VIT_ATTN_CONFIGS:  # PI05_VIT_ATTN: 2 images x 256 patches, 16 heads of 72
@@ -354,13 +366,14 @@ def vit_cases(full: bool = False):
                               f"vit_attention {tuple(cfg)}")
         if kern is not None and kern.metadata.shared > 99 * 1024:
             FAILS.append(f"vit_attention {tuple(cfg)} shared memory")
-    for quant in (False, True):
+    for quant in ((False, True) if TARGET.arch >= 89 else (False,)):
         compile_kernel(vk._layer_norm_kernel, {"x_ptr": "*bf16", "w_ptr": "*bf16", "b_ptr": "*bf16", "out_ptr": "*bf16",
                                                "q_ptr": "*fp8e4nv" if quant else "*bf16",
                                                "s_ptr": "*fp32" if quant else "*bf16", "N": "i32", "eps": "fp32"},
                        dict(BLOCK=2048, QUANT=quant), 4, 1, f"vit layer_norm quant={quant}")
-    compile_kernel(vk._token_quant_kernel, {"x_ptr": "*bf16", "q_ptr": "*fp8e4nv", "s_ptr": "*fp32", "N": "i32"},
-                   dict(BLOCK=8192), 8, 1, "vit token_quant N=4304")
+    if TARGET.arch >= 89:
+        compile_kernel(vk._token_quant_kernel, {"x_ptr": "*bf16", "q_ptr": "*fp8e4nv", "s_ptr": "*fp32", "N": "i32"},
+                       dict(BLOCK=8192), 8, 1, "vit token_quant N=4304")
 
 
 def vit_sweep_cases():
@@ -377,6 +390,8 @@ def vitpar_cases():
 
     for n, k, fp8, act, res in ((3456, 1152, True, 0, False), (3456, 1152, False, 0, False), (1152, 1152, False, 0, True),
                                 (4304, 1152, True, 1, False), (1152, 4304, True, 0, True)):
+        if fp8 and TARGET.arch < 89:
+            continue
         for layers in (False, True):
             c = vk.vit_config(n, k, fp8)
             t = "*fp8e4nv" if fp8 else "*bf16"
@@ -390,7 +405,7 @@ def vitpar_cases():
                                 qs_ptr=None, A_GROUP=0, LAYERS=layers), c.num_warps, c.num_stages,
                            f"vit_gemm {n}x{k} fp8={fp8} layers={layers}",
                            div16=("M", "N", "K", "stride_am", "stride_wn", "stride_cm"))
-    for quant in (False, True):
+    for quant in ((False, True) if TARGET.arch >= 89 else (False,)):
         for layers in (False, True):
             compile_kernel(vk._layer_norm_kernel,
                            {"x_ptr": "*bf16", "w_ptr": "*bf16", "b_ptr": "*bf16", "out_ptr": "*bf16",
@@ -416,37 +431,79 @@ def prefetch_cases():
 
 
 def w4a8_cases():
-    """ops/w4a8.py: the lin4 GEMM at the tiles bench/w4a8_bench.py sweeps, and the split-K sum."""
+    """ops/w4a8.py: the lin4 W4A8 GEMM (with fused bias/GELU/residual epilogues), W4A16 int4_g128 GEMM (SM87 Orin +
+    universal fallback), plain FP8 GEMM, and the split-K epilogue kernel."""
     from pi05_vllm.ops import w4a8
 
-    for bm, bn, bk, split, nw, ns in ((64, 128, 64, 1, 4, 3), (64, 128, 128, 1, 8, 3), (128, 128, 64, 1, 8, 3),
-                                      (64, 256, 64, 1, 8, 3), (64, 64, 128, 4, 4, 3), (64, 64, 64, 4, 4, 4),
-                                      (64, 32, 128, 2, 4, 3), (64, 128, 64, 8, 4, 3)):
-        compile_kernel(w4a8._lin4_gemm_kernel,
-                       {"a_ptr": "*fp8e4nv", "w_ptr": "*i32", "b_ptr": "*u8", "c_ptr": "*fp32" if split > 1 else "*bf16",
-                        "as_ptr": "*fp32", "ws_ptr": "*fp32",
-                        **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm")}},
-                       dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, LIN4=True), nw, ns,
-                       f"lin4 {bm}x{bn}x{bk} split={split} w{nw} s{ns}",
-                       div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm"))
-    for bm, bn, bk, split, nw, ns in ((64, 128, 128, 1, 4, 3), (64, 256, 128, 1, 8, 3), (64, 64, 128, 4, 4, 3),
-                                      (64, 128, 64, 2, 4, 4), (64, 128, 128, 8, 8, 3)):
-        compile_kernel(w4a8._lin4_gemm_kernel,
-                       {"a_ptr": "*fp8e4nv", "w_ptr": "*fp8e4nv", "b_ptr": "*fp8e4nv",
-                        "c_ptr": "*fp32" if split > 1 else "*bf16", "as_ptr": "*fp32", "ws_ptr": "*fp32",
-                        **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm")}},
-                       dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, LIN4=False), nw, ns,
-                       f"fp8 {bm}x{bn}x{bk} split={split} w{nw} s{ns}",
-                       div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm"))
-    compile_kernel(w4a8._split_sum_kernel, {"p_ptr": "*fp32", "c_ptr": "*bf16", "as_ptr": "*fp32", "ws_ptr": "*fp32",
-                                            "M": "i32", "N": "i32"}, dict(BLOCK=1024, SPLIT=4), 4, 1, "split_sum")
+    if TARGET.arch >= 89:  # FP8 tensor cores exist from SM89 (Ada/Hopper/Blackwell) on
+        for bm, bn, bk, split, nw, ns in ((64, 128, 64, 1, 4, 3), (64, 128, 128, 1, 8, 3), (128, 128, 64, 1, 8, 3),
+                                          (64, 256, 64, 1, 8, 3), (64, 64, 128, 4, 4, 3), (64, 64, 64, 4, 4, 4),
+                                          (64, 32, 128, 2, 4, 3), (64, 128, 64, 8, 4, 3)):
+            epi = (dict(HAS_BIAS=False, ACT=0, HAS_RES=False),
+                   dict(HAS_BIAS=True, ACT=1, HAS_RES=False),
+                   dict(HAS_BIAS=True, ACT=0, HAS_RES=True)) if split == 1 else (dict(HAS_BIAS=False, ACT=0, HAS_RES=False),)
+            for ep in epi:
+                compile_kernel(w4a8._lin4_gemm_kernel,
+                               {"a_ptr": "*fp8e4nv", "w_ptr": "*i32", "b_ptr": "*u8",
+                                "c_ptr": "*fp32" if split > 1 else "*bf16", "bias_ptr": "*bf16", "res_ptr": "*bf16",
+                                "as_ptr": "*fp32", "ws_ptr": "*fp32",
+                                **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm")}},
+                               dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, LIN4=True, **ep), nw, ns,
+                               f"lin4 {bm}x{bn}x{bk} split={split} w{nw} s{ns} act={ep['ACT']} res={ep['HAS_RES']}",
+                               div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm"))
+        for bm, bn, bk, split, nw, ns in ((64, 128, 128, 1, 4, 3), (64, 256, 128, 1, 8, 3), (64, 64, 128, 4, 4, 3),
+                                          (64, 128, 64, 2, 4, 4), (64, 128, 128, 8, 8, 3)):
+            compile_kernel(w4a8._lin4_gemm_kernel,
+                           {"a_ptr": "*fp8e4nv", "w_ptr": "*fp8e4nv", "b_ptr": "*fp8e4nv",
+                            "c_ptr": "*fp32" if split > 1 else "*bf16", "bias_ptr": "*bf16", "res_ptr": "*bf16",
+                            "as_ptr": "*fp32", "ws_ptr": "*fp32",
+                            **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm")}},
+                           dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, LIN4=False,
+                                HAS_BIAS=False, ACT=0, HAS_RES=False), nw, ns,
+                           f"fp8 {bm}x{bn}x{bk} split={split} w{nw} s{ns}",
+                           div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_bn", "stride_cm"))
+    # W4A16 (int4_g128 + bf16): compiles on EVERY arch including SM87 Orin!
+    for bm, bn, bk, split, nw, ns in ((64, 128, 64, 1, 4, 3), (64, 64, 64, 4, 4, 3), (64, 64, 128, 2, 4, 3)):
+        epi = (dict(HAS_BIAS=False, ACT=0, HAS_RES=False),
+               dict(HAS_BIAS=True, ACT=1, HAS_RES=False),
+               dict(HAS_BIAS=True, ACT=0, HAS_RES=True)) if split == 1 else (dict(HAS_BIAS=False, ACT=0, HAS_RES=False),)
+        for ep in epi:
+            compile_kernel(w4a8._w4a16_gemm_kernel,
+                           {"a_ptr": "*bf16", "w_ptr": "*u8", "ws_ptr": "*fp32",
+                            "c_ptr": "*fp32" if split > 1 else "*bf16", "bias_ptr": "*bf16", "res_ptr": "*bf16",
+                            **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_ws", "stride_cm")}},
+                           dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, **ep), nw, ns,
+                           f"w4a16 {bm}x{bn}x{bk} split={split} w{nw} s{ns} act={ep['ACT']} res={ep['HAS_RES']}",
+                           div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_cm"))
+    for scale in (True, False):
+        compile_kernel(w4a8._split_sum_kernel,
+                       {"p_ptr": "*fp32", "c_ptr": "*bf16", "bias_ptr": "*bf16", "res_ptr": "*bf16",
+                        "as_ptr": "*fp32", "ws_ptr": "*fp32", "M": "i32", "N": "i32"},
+                       dict(BLOCK=1024, SPLIT=4, SCALE=scale, HAS_BIAS=True, ACT=0, HAS_RES=True), 4, 1,
+                       f"split_sum scale={scale}")
 
 
 if __name__ == "__main__":
     if os.environ.get("CUDA_VISIBLE_DEVICES", None) != "":
         sys.exit("run with CUDA_VISIBLE_DEVICES= (empty): this check must not touch a GPU")
-    which = sys.argv[1:] or ["skinny_fused", "lane", "act_quant", "nodes", "nodes_sweep", "splitk", "attn", "vit", "vitpar", "w4a8", "prefetch"]
-    for w in which:
-        globals()[f"{w}_cases"]()
-    print(f"{len(FAILS)} failed" + (": " + "; ".join(FAILS) if FAILS else ""))
-    sys.exit(1 if FAILS else 0)
+    args = sys.argv[1:]
+    arches = [int(os.environ.get("AOT_ARCH", "120"))]
+    if "--arches" in args:
+        idx = args.index("--arches")
+        arches = [int(a.removeprefix("sm_")) for a in args[idx + 1].split(",") if a]
+        args = args[:idx] + args[idx + 2:]
+    default_which = ["skinny_fused", "lane", "act_quant", "nodes", "nodes_sweep", "splitk", "attn", "vit", "vitpar", "w4a8", "prefetch"]
+    which = args or default_which
+    total_fails = []
+    for arch in arches:
+        TARGET = GPUTarget("cuda", arch, 32)
+        PDL_CHOICES = (False, True) if TARGET.arch >= 90 else (False,)
+        FAILS = []
+        print(f"=== AOT target sm_{arch} ===", flush=True)
+        for w in which:
+            if arch < 89 and w in ("act_quant",):  # SM87 Orin has no FP8
+                continue
+            globals()[f"{w}_cases"]()
+        print(f"sm_{arch}: {len(FAILS)} failed" + (": " + "; ".join(FAILS) if FAILS else ""), flush=True)
+        total_fails.extend(f"sm_{arch}:{f}" for f in FAILS)
+    sys.exit(1 if total_fails else 0)

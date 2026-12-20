@@ -87,7 +87,7 @@ class PreparedLane:
         from vllm.vllm_flash_attn import flash_attn_varlen_func
 
         self.lane, self._fa = lane, flash_attn_varlen_func
-        st = torch.load(weights, map_location="cpu", weights_only=False) if isinstance(weights, str) else weights
+        st = torch.load(weights, map_location="cpu", weights_only=True) if isinstance(weights, str) else weights
         self.cfg = c = {"state_token": True, "passes": 1, "predict": False, "kv_from": 0, **st["cfg"]}
         self.schedule = f"euler{c['passes']}"
         if lane.lossy.tokens != "all" or lane.n_img != 512:

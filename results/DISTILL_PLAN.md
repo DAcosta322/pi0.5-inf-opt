@@ -198,8 +198,16 @@ confirmation; stage 4 needs a new approval. Jobs a12-a15.
   PASS, clean shift bound 0.048 (j6), e_mean 0.0107, ooc 1.56; perturbed 0.044 (j2), 0.0098, 1.09.
   Result (job a15p): **A17 passes test5** (a14_s2 + `a17_h`, `weights=q1v_a14_s2,kernels=best,depth=skip:2`): clean
   shift 0.033, e_mean 0.0147, ooc 2.17; perturbed 0.039, 0.0123, 1.38. 8.23 ms p50 against H2's 8.53 in the same job.
-- **Stage 4 (needs the user's approval):** NVFP4 MLPs trained under their numerics (-0.44 ms at most), a one-pass expert
-  with numerics-aware training (about -0.6 ms), skip:3 (-0.27 ms): about 6.9 ms if all pass.
+- **Stage 4 (approved 2026-12-17 evening, capped at $50):** NVFP4 MLPs trained under their numerics (-0.44 ms at most), a
+  one-pass expert with numerics-aware training (about -0.6 ms), skip:3 (-0.27 ms): about 6.9 ms if all pass.
+  Job a18 (`bench/a18_job.sh`): `a18_k1` (one-pass expert LoRA r32 on A17's stack, `train_distill --weights q1v_a14_s2`,
+  from a11_ak1's adapters) and `a18_s3` (kv LoRA r256 at skip:3 from a14_s2) side by side on B200s; dev R1 with go rules
+  in the header (k1: every row, shift bounds <= 0.040, ooc bounds <= 2.5; s3: its t1c_k2 arm passes, then a head in a19).
+  NVFP4 is left out: its ceiling is the smallest and QAD of Gemma's MLPs does not fit the budget with the other two.
+  Result: **neither trains to the gate.** Training dev e_coef: k1 flat at 0.024-0.025 for 12k steps (a11_ak1, which
+  failed three test sets, was at 0.015); s3 0.098 -> 0.032, flat from step 6k, spread 1.07 (a14_s2 under the same FP8
+  metric: 0.0066). Stopped at 35 minutes, before calibration and R1 (about $10). The strict line ends at A17 (8.23 ms).
+  A17 also passed the sixth test set, test6 (clean shift 0.029, perturbed 0.044; H2 fails there, perturbed shift 0.051).
 
 ## Data and disk
 

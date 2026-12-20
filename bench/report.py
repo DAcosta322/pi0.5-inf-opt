@@ -435,8 +435,13 @@ def study_section() -> str | None:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--out", default=str(RES / "REPORT.md"))
+    p.add_argument("--out", default=str(RES / "REPORT_generated.md"))
+    p.add_argument("--force-overwrite", action="store_true",
+                   help="allow overwriting the hand-maintained results/REPORT.md")
     args = p.parse_args()
+    out_path = pathlib.Path(args.out).resolve()
+    if out_path == (RES / "REPORT.md").resolve() and not args.force_overwrite:
+        raise SystemExit("refusing to overwrite hand-maintained results/REPORT.md without --force-overwrite")
     parts = ["# pi0.5 (pi05_droid) on vLLM 0.31: results\n\nRTX PRO 6000 Blackwell Server Edition (SM120), batch 1."]
     for f in (latency_section, baseline_section, serving_section, parity_section, fast_lane_section, r1_section,
               progress_section, r1_kernels_section, study_section, parallel_section, gemm_section, rows_gemm_section, gate_section, micro_section):
@@ -444,7 +449,7 @@ def main() -> None:
         if s:
             parts.append(s)
     text = "\n\n".join(parts) + "\n"
-    pathlib.Path(args.out).write_text(text)
+    out_path.write_text(text)
     print(text)
 
 

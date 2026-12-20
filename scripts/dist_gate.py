@@ -67,16 +67,16 @@ def episode_ids(frames_file: str | pathlib.Path, n: int) -> np.ndarray:
     return np.asarray([uniq[k] for k in keys])
 
 
-def seed_std(ref: np.ndarray) -> np.ndarray:
-    """Pooled within-frame sample std per action dimension over the executed horizon -> [8]."""
-    r = ref[:, :, :H]
-    var = r.var(axis=1, ddof=1)  # [F, H, 8]
+def seed_std(ref: np.ndarray, horizon: int = H) -> np.ndarray:
+    """Pooled within-frame sample std per action dimension over the first `horizon` actions -> [8]."""
+    r = ref[:, :, :horizon]
+    var = r.var(axis=1, ddof=1)  # [F, horizon, 8]
     return np.sqrt(var.mean(axis=(0, 1)))
 
 
-def flat(x: np.ndarray, sigma: np.ndarray) -> np.ndarray:
-    """[F, S, 15, 8] -> whitened executed-horizon vectors [F, S, H*8]."""
-    return (x[:, :, :H] / sigma).reshape(x.shape[0], x.shape[1], -1)
+def flat(x: np.ndarray, sigma: np.ndarray, horizon: int = H) -> np.ndarray:
+    """[F, S, 15, 8] -> whitened `horizon`-step vectors [F, S, horizon*8]."""
+    return (x[:, :, :horizon] / sigma).reshape(x.shape[0], x.shape[1], -1)
 
 
 def _pdist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -89,12 +89,12 @@ def _pdist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def per_frame(ref: np.ndarray, cand: np.ndarray, sigma: np.ndarray, paired: bool,
-              null: np.ndarray | None = None) -> dict[str, np.ndarray]:
-    """Per-frame statistics; aggregation and bootstrap happen over frames afterwards."""
+              null: np.ndarray | None = None, horizon: int = H) -> dict[str, np.ndarray]:
+    """Per-frame statistics over the first `horizon` actions; aggregation and bootstrap happen over frames afterwards."""
     nf, ns = ref.shape[:2]
-    shift = ((cand[:, :, :H] - ref[:, :, :H]).mean(axis=(1, 2))) / sigma  # [F, 8]
-    xr, xc = flat(ref, sigma), flat(cand, sigma)
-    xn = flat(null, sigma) if null is not None else None
+    shift = ((cand[:, :, :horizon] - ref[:, :, :horizon]).mean(axis=(1, 2))) / sigma  # [F, 8]
+    xr, xc = flat(ref, sigma, horizon), flat(cand, sigma, horizon)
+    xn = flat(null, sigma, horizon) if null is not None else None
     energy = np.empty(nf)
     spread_c = np.empty(nf)
     spread_r = np.empty(nf)
@@ -115,9 +115,9 @@ def per_frame(ref: np.ndarray, cand: np.ndarray, sigma: np.ndarray, paired: bool
         ooc_c[f] = 100.0 * (nn_c > tau).mean()
         if xn is not None:
             ooc_n[f] = 100.0 * (_pdist(xn[f], xr[f]).min(axis=1) > tau).mean()
-    cmd_r = (ref[:, :, :H, 7] > 0.5)
-    cmd_c = (cand[:, :, :H, 7] > 0.5)
-    sw_r = (cmd_r != cmd_r[:, :, :1]).any(axis=2)  # gripper command changes within the executed horizon
+    cmd_r = (ref[:, :, :horizon, 7] > 0.5)
+    cmd_c = (cand[:, :, :horizon, 7] > 0.5)
+    sw_r = (cmd_r != cmd_r[:, :, :1]).any(axis=2)  # gripper command changes within the horizon
     sw_c = (cmd_c != cmd_c[:, :, :1]).any(axis=2)
     return {
         "shift": shift,
@@ -159,9 +159,11 @@ def cluster_bootstrap(pf: dict[str, np.ndarray], episodes: np.ndarray, reps: int
     return out
 
 
-def evaluate(ref, cand, episodes, paired=False, null=None, step_reduction=False, reps=2000, seed=0) -> dict:
-    sigma = seed_std(ref)
-    pf = per_frame(ref, cand, sigma, paired, null)
+def evaluate(ref, cand, episodes, paired=False, null=None, step_reduction=False, reps=2000, seed=0,
+             horizon: int = H) -> dict:
+    horizon = min(int(horizon), int(ref.shape[2]))
+    sigma = seed_std(ref, horizon)
+    pf = per_frame(ref, cand, sigma, paired, null, horizon)
     point = aggregate(pf, np.arange(ref.shape[0]))
     boot = cluster_bootstrap(pf, episodes, reps, seed)
 
@@ -204,6 +206,7 @@ def evaluate(ref, cand, episodes, paired=False, null=None, step_reduction=False,
                       "pass": bound <= thr}
     worst = np.argsort(-pf["energy"])[:5]
     return {
+        "horizon": int(horizon),
         "frames": int(ref.shape[0]),
         "episodes": int(len(np.unique(episodes))),
         "samples_per_frame": int(ref.shape[1]),
@@ -296,16 +299,22 @@ def legacy_audit(args) -> None:
 
 
 def compare_files(ref_path, cand_path, null_path=None, paired=False, step_reduction=False, reps=2000, seed=0,
-                  frames_file=ROOT / "data/droid_frames.npz", kinds=True) -> dict:
+                  frames_file=ROOT / "data/droid_frames.npz", kinds=True, horizon: int = H,
+                  check_full_horizon: bool = True) -> dict:
     ref, cand = load_robot(ref_path), load_robot(cand_path)
     null = load_robot(null_path) if null_path else None
     if ref.shape != cand.shape or (null is not None and null.shape[0] != ref.shape[0]):
         raise SystemExit(f"shape mismatch: ref {ref.shape} cand {cand.shape}")
+    full_h = int(ref.shape[2])
     with np.load(ref_path, allow_pickle=False) as z:
         meta = {k: z[k] for k in ("episode", "kind", "frame") if k in z.files}
     if "episode" not in meta:  # older arrays: episodes from the frames file
         eps = episode_ids(frames_file, ref.shape[0])
-        rep = evaluate(ref, cand, eps, paired=paired, null=null, step_reduction=step_reduction, reps=reps, seed=seed)
+        rep = evaluate(ref, cand, eps, paired=paired, null=null, step_reduction=step_reduction, reps=reps, seed=seed,
+                       horizon=horizon)
+        if check_full_horizon and full_h > horizon:
+            rep[f"horizon_{full_h}"] = evaluate(ref, cand, eps, paired=paired, null=null, step_reduction=step_reduction,
+                                                reps=reps, seed=seed, horizon=full_h)
     else:  # scripts/r1_sample.py arrays: the same frames in every arm, clean and perturbed subsets
         for other in [cand_path] + ([null_path] if null_path else []):
             with np.load(other, allow_pickle=False) as z:
@@ -320,12 +329,19 @@ def compare_files(ref_path, cand_path, null_path=None, paired=False, step_reduct
             if m.any():
                 sub[name] = evaluate(ref[m], cand[m], eps[m], paired=paired,
                                      null=null[m] if null is not None else None,
-                                     step_reduction=step_reduction, reps=reps, seed=seed)
+                                     step_reduction=step_reduction, reps=reps, seed=seed, horizon=horizon)
         formal = [n for n in ("clean", "perturbed") if n in sub]
         rep = {"verdict_subsets": formal, "subsets": sub,
                "complete": all(sub[n]["complete"] for n in formal),
                # Clean and pooled perturbed frames must both pass; per-kind subsets are informational.
                "PASS": all(sub[n]["PASS"] for n in formal)}
+        if check_full_horizon and full_h > horizon:
+            rep[f"horizon_{full_h}"] = {
+                n: evaluate(ref[subsets[n]], cand[subsets[n]], eps[subsets[n]], paired=paired,
+                            null=null[subsets[n]] if null is not None else None,
+                            step_reduction=step_reduction, reps=reps, seed=seed, horizon=full_h)
+                for n in formal
+            }
     rep.update({"ref": str(ref_path), "cand": str(cand_path), "null": str(null_path) if null_path else None,
                 "thresholds": THRESHOLDS})
     return rep
@@ -387,8 +403,13 @@ def table(args) -> None:
         compact = {n: {"PASS": s["PASS"], "fails": _failing(s),
                        "rows": {_SHORT.get(k, k): {kk: vv for kk, vv in v.items() if kk in ("bound", "interval", "point")}
                                 for k, v in s["rows"].items()}} for n, s in sub.items()}
+        h15 = rep.get("horizon_15")
+        compact_h15 = ({n: {"PASS": s["PASS"], "fails": _failing(s),
+                            "rows": {_SHORT.get(k, k): {kk: vv for kk, vv in v.items() if kk in ("bound", "interval", "point")}
+                                     for k, v in s["rows"].items()}} for n, s in h15.items()}
+                       if isinstance(h15, dict) else None)
         out["arms"][key] = {"file": f.name, "PASS": rep["PASS"], "complete": rep["complete"], "step_reduction": step_red,
-                            "anchor_expected": want, "anchor_ok": ok, "subsets": compact}
+                            "anchor_expected": want, "anchor_ok": ok, "subsets": compact, "horizon_15": compact_h15}
         cf = ",".join(compact.get("clean", {}).get("fails", [])) or "-"
         pf = ",".join(compact.get("perturbed", {}).get("fails", [])) or "-"
         anchor = "" if want is None else ("ok" if ok else f"CONTRADICTS (expected {'pass' if want else 'fail'})")

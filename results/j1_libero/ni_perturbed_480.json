@@ -1,0 +1,96 @@
+{
+ "ref": "results/r2_libero_j1_pert/ref",
+ "arm": "results/r2_libero_j1_pert/weights-q4a8_f_libero_s2+kernels-triton+depth-skip_2+head-j1_libero_h_w4a8f+head_dtype-bf16",
+ "pairs": 480,
+ "unpaired": {
+  "ref": 0,
+  "arm": 0
+ },
+ "alpha": 0.05,
+ "margin": 0.02,
+ "success": {
+  "margin": 0.02,
+  "estimate": 0.03125,
+  "se": 0.012730585970368222,
+  "lower_normal": 0.010310049493422312,
+  "lower_bootstrap": 0.010416666666666666,
+  "pass": true
+ },
+ "pass": true,
+ "overall": {
+  "pairs": 480,
+  "ref_success": 0.9166666666666666,
+  "arm_success": 0.9479166666666666,
+  "difference": 0.03125,
+  "se": 0.012730585970368222,
+  "only_ref_succeeds": 12,
+  "only_arm_succeeds": 27
+ },
+ "by_perturbation": {
+  "blur": {
+   "pairs": 80,
+   "ref_success": 0.9,
+   "arm_success": 0.95,
+   "difference": 0.05,
+   "se": 0.03406925719346234,
+   "only_ref_succeeds": 2,
+   "only_arm_succeeds": 6
+  },
+  "brightness": {
+   "pairs": 80,
+   "ref_success": 0.925,
+   "arm_success": 0.9125,
+   "difference": -0.0125,
+   "se": 0.03098098495160263,
+   "only_ref_succeeds": 4,
+   "only_arm_succeeds": 3
+  },
+  "contrast": {
+   "pairs": 80,
+   "ref_success": 0.9375,
+   "arm_success": 0.9625,
+   "difference": 0.025,
+   "se": 0.032043497223082786,
+   "only_ref_succeeds": 2,
+   "only_arm_succeeds": 4
+  },
+  "crop": {
+   "pairs": 80,
+   "ref_success": 0.9125,
+   "arm_success": 0.975,
+   "difference": 0.0625,
+   "se": 0.026305214040457565,
+   "only_ref_succeeds": 0,
+   "only_arm_succeeds": 5
+  },
+  "jpeg": {
+   "pairs": 80,
+   "ref_success": 0.9,
+   "arm_success": 0.9375,
+   "difference": 0.0375,
+   "se": 0.0337400779065914,
+   "only_ref_succeeds": 2,
+   "only_arm_succeeds": 5
+  },
+  "noise": {
+   "pairs": 80,
+   "ref_success": 0.925,
+   "arm_success": 0.95,
+   "difference": 0.025,
+   "se": 0.030618621784789725,
+   "only_ref_succeeds": 2,
+   "only_arm_succeeds": 4
+  }
+ },
+ "by_suite": {
+  "libero_10": {
+   "pairs": 480,
+   "ref_success": 0.9166666666666666,
+   "arm_success": 0.9479166666666666,
+   "difference": 0.03125,
+   "se": 0.012730585970368222,
+   "only_ref_succeeds": 12,
+   "only_arm_succeeds": 27
+  }
+ }
+}

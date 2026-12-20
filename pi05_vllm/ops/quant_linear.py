@@ -119,17 +119,17 @@ class VllmFp8Op:
 
 
 class CublasFp8Op(VllmFp8Op):
-    """VllmFp8Op's operands and scales through cuBLAS. Faster than vLLM's CUTLASS kernel on the wide-K layers (prefix
-    `down`, SigLIP `fc2`) beyond about 256 rows: 62 against 120 us for `down` at 384 rows (results/phase0_gemm.json)."""
+    """VllmFp8Op's operands and scales through cuBLAS (`torch._scaled_mm`), using pure-Triton `vit_kernels.token_quant`
+    for dynamic activation quantisation (zero vLLM dependency). Faster than vLLM's CUTLASS kernel on wide-K layers."""
 
     def __init__(self, codes: torch.Tensor, scales: torch.Tensor, device):
         super().__init__(codes, scales, device)
         self.ws_t = self.ws.t().contiguous()  # [1, N]
 
     def __call__(self, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
-        from vllm import _custom_ops as ops
+        from pi05_vllm.ops.vit_kernels import token_quant
 
-        xq, xs = ops.scaled_fp8_quant(x.reshape(-1, self.k), use_per_token_if_dynamic=True)
+        xq, xs = token_quant(x.reshape(-1, self.k).contiguous())
         return self.gemm_q(xq, xs, bias, x.dtype).view(*x.shape[:-1], self.n)
 
     def gemm_q(self, xq: torch.Tensor, xs: torch.Tensor, bias: torch.Tensor | None = None,
@@ -138,16 +138,126 @@ class CublasFp8Op(VllmFp8Op):
         return out if bias is None else out + bias
 
 
+class TritonFp8Op(VllmFp8Op):
+    """Pure-Triton W8A8 FP8 GEMM via ops/vit_kernels.vit_gemm (zero vLLM dependency; supports fused epilogues)."""
+
+    def __init__(self, codes: torch.Tensor, scales: torch.Tensor, device):
+        super().__init__(codes, scales, device)
+        self.w_row = self.w_t.t().contiguous()  # [N, K] row-major E4M3
+        self.ws_1d = self.ws.view(-1).contiguous()
+
+    def __call__(self, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+        from pi05_vllm.ops.vit_kernels import token_quant
+
+        xq, xs = token_quant(x.reshape(-1, self.k).contiguous())
+        return self.gemm_q(xq, xs, bias, x.dtype).view(*x.shape[:-1], self.n)
+
+    def gemm_q(self, xq: torch.Tensor, xs: torch.Tensor, bias: torch.Tensor | None = None,
+               out_dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
+        if self.k >= 2048 and self.k % 128 == 0 and out_dtype == torch.bfloat16:
+            from pi05_vllm.ops.w4a8 import DEFAULT_W4, TUNED_W4, fp8_gemm
+
+            cfg = TUNED_W4.get((self.n, self.k), DEFAULT_W4)
+            return fp8_gemm(xq, xs.reshape(-1), self.w_row, self.ws_1d, cfg, bias=bias)
+        from pi05_vllm.ops.vit_kernels import vit_gemm
+
+        return vit_gemm(xq, self.w_row, a_scale=xs.reshape(-1), w_scale=self.ws_1d, bias=bias)
+
+
 class BestFp8Op(CublasFp8Op):
-    """cuBLAS for wide-K layers with many rows, vLLM's CUTLASS kernel otherwise. The row count is static inside a captured
-    graph, so the choice is made once, at capture."""
+    """cuBLAS for wide-K layers with many rows, vLLM's CUTLASS kernel otherwise (falls back to cuBLAS when vLLM is absent)."""
 
     WIDE_K, MANY_ROWS = 4096, 256
 
     def gemm_q(self, xq: torch.Tensor, xs: torch.Tensor, bias: torch.Tensor | None = None,
                out_dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
-        cls = CublasFp8Op if self.k >= self.WIDE_K and xq.shape[0] > self.MANY_ROWS else VllmFp8Op
+        try:
+            import vllm._custom_ops  # noqa: F401
+            has_vllm = True
+        except ImportError:
+            has_vllm = False
+        cls = CublasFp8Op if (not has_vllm or (self.k >= self.WIDE_K and xq.shape[0] > self.MANY_ROWS)) else VllmFp8Op
         return cls.gemm_q(self, xq, xs, bias, out_dtype)
+
+
+class Lin4W4A8Op:
+    """Pure-Triton W4A8 (`lin4` 4.5-bit weights + dynamic per-token FP8 E4M3 activations) for SM89 / SM110 / SM120.
+    Pads K to a multiple of 128 when needed (e.g. SigLIP fc2 4304 -> 4352) so split-K and tile loops stay unmasked."""
+
+    prequant = "fp8_token"
+
+    def __init__(self, words: torch.Tensor, bases: torch.Tensor, scales: torch.Tensor, n: int, k: int, device):
+        self.n, self.k = n, k
+        self.kp = _round_up(k, 128)
+        self.words = words.to(device).contiguous()
+        self.bases = bases.to(device).contiguous()
+        self.ws = scales.float().reshape(n).contiguous().to(device)
+        if self.kp != k:
+            # Pad K with zero-magnitude blocks (base=0, nibbles=0 -> E4M3 0.0).
+            self.words = F.pad(self.words, (0, (self.kp - k) // 8))
+            self.bases = F.pad(self.bases, (0, (self.kp - k) // 16))
+        self.nbytes = self.words.numel() * 4 + self.bases.numel() + self.ws.numel() * 4
+
+    @classmethod
+    def from_artifact(cls, codes: torch.Tensor, scales: torch.Tensor, device) -> "Lin4W4A8Op":
+        """From stored lin4 artifact tensors: codes is uint8 [N, K] (nibbles), scales is fp32 [N, K/16 + 1]
+        (bases | row_scale)."""
+        from pi05_vllm.ops.w4a8 import lin4_pack
+
+        n, k = codes.shape
+        assert scales.shape == (n, k // 16 + 1), (codes.shape, scales.shape)
+        nib = codes.to(device)
+        bases = scales[:, :-1].round().to(torch.uint8).to(device)
+        ws = scales[:, -1].float().to(device)
+        return cls(lin4_pack(nib), bases, ws, n, k, device)
+
+    def __call__(self, x: torch.Tensor, bias: torch.Tensor | None = None, *, gelu: bool = False,
+                 residual: torch.Tensor | None = None, out: torch.Tensor | None = None) -> torch.Tensor:
+        from pi05_vllm.ops.vit_kernels import token_quant
+
+        shape = x.shape
+        x2 = x.reshape(-1, self.k).contiguous()
+        xq, xs = token_quant(x2)
+        y = self.gemm_q(xq, xs, bias=bias, gelu=gelu, residual=residual, out=out)
+        return y.view(*shape[:-1], self.n) if out is None else y
+
+    def gemm_q(self, xq: torch.Tensor, xs: torch.Tensor, bias: torch.Tensor | None = None,
+               out_dtype: torch.dtype = torch.bfloat16, *, gelu: bool = False,
+               residual: torch.Tensor | None = None, out: torch.Tensor | None = None) -> torch.Tensor:
+        from pi05_vllm.ops.w4a8 import lin4_gemm
+
+        if self.kp != self.k and xq.shape[1] == self.k:
+            xq = F.pad(xq, (0, self.kp - self.k))
+        return lin4_gemm(xq, xs.reshape(-1), self.words, self.bases, self.ws,
+                         bias=bias, gelu=gelu, residual=residual, out=out)
+
+
+class Int4W4A16Op:
+    """Pure-Triton W4A16 (`int4_g128` weights + bf16/fp16 activations) for SM87 Orin and universal fallback."""
+
+    prequant = None
+
+    def __init__(self, codes: torch.Tensor, scales: torch.Tensor, device):
+        n, k = codes.shape
+        self.n, self.k = n, k
+        self.kp = _round_up(k, 128)
+        if self.kp != k:
+            codes = F.pad(codes, (0, self.kp - k))
+            scales = F.pad(scales, (0, (self.kp - k) // 128), value=1.0)
+        self.packed = pack_int4(codes.to(device)).contiguous()
+        self.scales = scales.float().reshape(n, self.kp // 128).contiguous().to(device)
+        self.nbytes = self.packed.numel() + self.scales.numel() * 4
+
+    def __call__(self, x: torch.Tensor, bias: torch.Tensor | None = None, *, gelu: bool = False,
+                 residual: torch.Tensor | None = None, out: torch.Tensor | None = None) -> torch.Tensor:
+        from pi05_vllm.ops.w4a8 import int4_w4a16_gemm
+
+        shape = x.shape
+        x2 = x.reshape(-1, self.k).contiguous()
+        if self.kp != self.k:
+            x2 = F.pad(x2, (0, self.kp - self.k))
+        y = int4_w4a16_gemm(x2, self.packed, self.scales, bias=bias, gelu=gelu, residual=residual, out=out)
+        return y.view(*shape[:-1], self.n) if out is None else y
 
 
 class VllmNvfp4Op:
@@ -198,6 +308,10 @@ class QuackNvfp4Op:
         self.split_mode = "SERIAL"
         if spec[0] and k >= 4096:
             split_k, self.split_mode = int(spec[0]), spec[2] or "SERIAL"
+        elif split_k == 1 and k >= 8192 and torch.cuda.get_device_properties(device).multi_processor_count >= 100:
+            # Wide-K Gemma down_proj (N=2048, K=16384) under-fills 188-SM RTX PRO 6000 at split_k=1; deterministic SERIAL
+            # split_k=4 cuts down_proj ~45 us -> ~27 us (~0.27 ms/call saved).
+            split_k = 4
         self.n, self.k, self.kp, self.split_k = n, k, _round_up(k, 32), split_k
         codes, scales = codes.to(device), scales.to(device)
         if self.kp != k:
@@ -230,11 +344,20 @@ class QuackNvfp4Op:
 PROVIDERS = {
     ("vllm", "fp8_channel"): VllmFp8Op,
     ("cublas", "fp8_channel"): CublasFp8Op,
+    ("triton", "fp8_channel"): TritonFp8Op,
     ("best", "fp8_channel"): BestFp8Op,
     ("vllm", "nvfp4"): VllmNvfp4Op,
     ("quack", "nvfp4"): QuackNvfp4Op,
+    ("best", "nvfp4"): VllmNvfp4Op,
+    ("triton", "lin4"): Lin4W4A8Op,
+    ("best", "lin4"): Lin4W4A8Op,
+    ("vllm", "lin4"): Lin4W4A8Op,
+    ("cublas", "lin4"): Lin4W4A8Op,
+    ("triton", "int4_g128"): Int4W4A16Op,
+    ("best", "int4_g128"): Int4W4A16Op,
+    ("w4a16", "int4_g128"): Int4W4A16Op,
 }
-ACT_OF = {"fp8_channel": "fp8_token", "nvfp4": "nvfp4"}  # the activation quantisation each weight kernel applies
+ACT_OF = {"fp8_channel": "fp8_token", "nvfp4": "nvfp4", "lin4": "fp8_token", "int4_g128": None}
 
 
 def make_op(provider: str, fmt: str, codes: torch.Tensor, scales: torch.Tensor, info: dict, device):
@@ -245,6 +368,8 @@ def make_op(provider: str, fmt: str, codes: torch.Tensor, scales: torch.Tensor, 
         if "global_scale" not in info:
             raise ValueError("nvfp4 tensor without global_scale: recalibrate (scripts/calibrate_quant.py)")
         return cls(codes, scales, info["global_scale"], device)
+    if fmt == "lin4":
+        return cls.from_artifact(codes, scales, device)
     return cls(codes, scales, device)
 
 

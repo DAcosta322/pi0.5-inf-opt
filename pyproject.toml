@@ -4,11 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pi05-vllm"
-version = "0.1.0"
-description = "Physical Intelligence pi0.5 (openpi) vision-language-action model as a vLLM 0.31 out-of-tree plugin"
+version = "0.2.0"
+description = "Physical Intelligence pi0.5 (openpi) standalone edge runtime (Jetson Thor/Orin & Blackwell) and vLLM 0.31 plugin"
 requires-python = ">=3.12,<3.13"
-# vLLM and its CUDA stack are pinned in envs/vllm031-*.txt (sha-pinned cu129 wheel); see scripts/setup_envs.sh.
-dependencies = []
+# Lightweight standalone edge runtime dependencies (ARM64/JetPack compatible; torch + triton provided by JetPack or CUDA wheel).
+dependencies = [
+    "msgpack>=1.0",
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "safetensors>=0.4",
+    "sentencepiece>=0.2",
+    "websockets>=13.0",
+]
+
+[project.optional-dependencies]
+# Full vLLM reference plugin & CUDA stack are pinned in envs/vllm031-*.txt (x86_64 cu129); see scripts/setup_envs.sh.
+vllm = ["transformers>=4.48"]
+train = ["transformers>=4.48", "tqdm>=4.66"]
+numba = ["numba>=0.60"]
+dev = ["pytest>=8.0", "ruff>=0.8"]
 
 [project.entry-points."vllm.general_plugins"]
 pi05 = "pi05_vllm:register"
@@ -22,6 +36,6 @@ include = ["pi05_vllm*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "gpu: needs a CUDA GPU (run under srun)",
+    "gpu: needs a CUDA GPU (run on Modal or Jetson)",
     "reference: needs golden reference outputs from the openpi environment",
 ]

@@ -24,9 +24,9 @@ from __future__ import annotations
 import torch
 
 E4M3_MAX = 448.0
-FORMATS = {"fp8_channel": None, "mxfp8": 32, "nvfp4": 16, "mxfp4": 32, "int4_g128": 128}
+FORMATS = {"fp8_channel": None, "mxfp8": 32, "nvfp4": 16, "mxfp4": 32, "int4_g128": 128, "lin4": 16}
 BITS = {"fp8_channel": 8.0, "mxfp8": 8.0 + 8 / 32, "nvfp4": 4.0 + 8 / 16, "mxfp4": 4.0 + 8 / 32,
-        "int4_g128": 4.0 + 32 / 128}
+        "int4_g128": 4.0 + 32 / 128, "lin4": 4.0 + 8 / 16}
 
 
 def round_e2m1(x: torch.Tensor) -> torch.Tensor:
@@ -114,12 +114,24 @@ def _repeat_last(s: torch.Tensor, blk: int) -> torch.Tensor:
 
 def encode(w: torch.Tensor, fmt: str, scales: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """Round to nearest: (codes, fp32 scales)."""
+    if fmt == "lin4":
+        from pi05_vllm.ops.w4a8 import lin4_quantize
+
+        nib, base, ws = lin4_quantize(w)
+        # Keep codes.shape == w.shape ([N, K] uint8 nibbles); pack exact integer bases [N, K/16] + row scale [N, 1] in scales.
+        return nib, torch.cat([base.float(), ws[:, None]], dim=1)
     x = w.float()
     s = block_scales(x, fmt) if scales is None else scales.float()
     return values_to_codes(quantize_values(x / _expand(s, fmt), fmt), fmt), s
 
 
 def decode(codes: torch.Tensor, scales: torch.Tensor, fmt: str, dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
+    if fmt == "lin4":
+        from pi05_vllm.ops.w4a8 import lin4_dequantize
+
+        base = scales[:, :-1].round().to(torch.uint8)
+        ws = scales[:, -1].float()
+        return lin4_dequantize(codes, base, ws).to(dtype)
     v = codes_to_values(codes, fmt)
     return (v * _expand(scales.float(), fmt)).to(dtype)
 

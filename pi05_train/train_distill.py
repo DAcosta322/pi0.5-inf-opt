@@ -140,8 +140,15 @@ class Distilled:
             self.keep_vit = parse_keep(args.keep_vit, teacher.VL)
             if self.keep_text[-1] != teacher.L - 1:
                 raise SystemExit("--keep-text must keep the last layer (its K/V feed the expert's last layer)")
-            sw = student_weights(teacher.w, self.keep_text, self.keep_vit)
+            src_w = teacher.w
+            if args.init_weights:
+                src_w = Pi05Torch(args.init_weights, device=teacher.device, dtype=teacher.dtype).w
+            sw = student_weights(src_w, self.keep_text, self.keep_vit)
             note = {"teacher": str(args.model), "mode": "student"}
+            if args.init_weights:
+                note["init_weights"] = str(args.init_weights)
+            if args.qat_recipe:
+                note["qat_recipe"] = str(args.qat_recipe)
             if "distilled" in teacher.cfg:  # a student of a student: keep the base's record
                 note["teacher_distilled"] = teacher.cfg["distilled"]
             if args.ffn_keep:  # Gemma MLP width pruning: the teacher's most important channels per kept layer
@@ -170,13 +177,71 @@ class Distilled:
             if args.ffn_keep:
                 self.cfg["text_config"]["intermediate_size"] = args.ffn_keep
             self.model = Pi05Torch(args.model, device=teacher.device, dtype=teacher.dtype, weights=sw, cfg=self.cfg)
+            self.grad_vision = not args.freeze_vision
+            skip_prefixes = ("vision_tower.", "multi_modal_projector.") if args.freeze_vision else ()
             self.masters = {k: v.detach().float().clone().requires_grad_(True) for k, v in self.model.w.items()
-                            if k not in FROZEN}
-            self.grad_vision = True
+                            if k not in FROZEN and not k.startswith(skip_prefixes)}
+            self._frozen_clean = {k: v.detach().clone() for k, v in self.model.w.items() if k not in self.masters}
+            self.qat_w: list[tuple[list[str], str]] = []
+            self._qat_keys: set[str] = set()
+            if args.qat_recipe:
+                self._setup_qat(args.qat_recipe)
         self.exp_bias = None  # set by prefix() with --prop expert|both
         if (args.mode == "student" and args.tok_weight > 0 and self.t_lev["merge_vit"] is not None
                 and args.merge_vit is None):
             raise SystemExit("--tok-weight: the teacher averages inside SigLIP, so it has no unpooled tokens to match")
+
+    def _setup_qat(self, recipe_name: str) -> None:
+        """Install exact straight-through weight & activation fake-quantization for `recipe_name`."""
+        import types
+        from pi05_train.fakequant import _config, _parts
+        from pi05_vllm import quant_apply as qa
+        from pi05_vllm.quant_formats import act_fake_quant, fake_quant
+
+        if recipe_name not in qa.RECIPES:
+            raise SystemExit(f"--qat-recipe: unknown recipe {recipe_name!r}")
+        rec = qa.RECIPES[recipe_name]
+        cfg_ns = _config(self.model.cfg)
+        dt = self.model.dtype
+        for cls, (fmt, _) in rec["weights"].items():
+            for _, path in qa.target_modules(cfg_ns, [cls]):
+                keys = [k for k in _parts(path + ".weight") if k in self.model.w]
+                if not keys:
+                    continue
+                if all(k in self.masters for k in keys):
+                    self.qat_w.append((keys, fmt))
+                    self._qat_keys.update(keys)
+                else:  # frozen weights (e.g. SigLIP under --freeze-vision): quantize once statically
+                    with torch.no_grad():
+                        cat = torch.cat([self.model.w[k] for k in keys], dim=0)
+                        qcat = fake_quant(cat, fmt).to(dt)
+                        for k, q in zip(keys, torch.split(qcat, [self.model.w[k].shape[0] for k in keys])):
+                            self.model.w[k] = q
+        acts: dict[str, str] = {}
+        for cls, fmt in rec.get("act", {}).items():
+            for tmpl in qa.CLASSES[cls]:
+                for i in range(64):
+                    for n in _parts(tmpl.format(i=i) + ".weight"):
+                        if n in self.model.w:
+                            acts[n[: -len(".weight")]] = fmt
+        if acts:
+            st = {"acts": acts, "last": None}
+            self.model._qat_st = st
+
+            def qat_lin(m_self, x: torch.Tensor, name: str, bias: bool = False) -> torch.Tensor:
+                fmt = st["acts"].get(name)
+                if fmt is not None:
+                    last = st["last"]
+                    if last is not None and last[0] is x and last[1] == fmt:
+                        x = last[2]
+                    else:
+                        q = act_fake_quant(x.detach(), fmt)
+                        xq = x + (q - x).detach() if x.requires_grad else q
+                        st["last"] = (x, fmt, xq)
+                        x = xq
+                return Pi05Torch.lin(m_self, x, name, bias)
+
+            self.model.lin = types.MethodType(qat_lin, self.model)
 
     def parameters(self) -> list[torch.Tensor]:
         return self.lora.parameters() if self.lora is not None else list(self.masters.values())
@@ -185,10 +250,36 @@ class Distilled:
         return sum(p.numel() for p in self.parameters())
 
     def refresh(self) -> None:
-        """Student: compute copies of the fp32 masters (differentiable casts when grad is enabled)."""
+        """Student: compute copies of the fp32 masters (differentiable casts + optional STE QAT fake-quant)."""
         if self.masters:
             dt = self.model.dtype
-            self.model.w.update({k: m.to(dt) for k, m in self.masters.items()})
+            if not getattr(self, "qat_w", None):
+                self.model.w.update({k: m.to(dt) for k, m in self.masters.items()})
+            else:
+                from pi05_vllm.quant_formats import fake_quant
+
+                for k, m in self.masters.items():
+                    if k not in self._qat_keys:
+                        self.model.w[k] = m.to(dt)
+                for keys, fmt in self.qat_w:
+                    if len(keys) == 1:
+                        k = keys[0]
+                        m = self.masters[k]
+                        mb = m.to(dt)
+                        with torch.no_grad():
+                            q = fake_quant(m, fmt).to(dt)
+                        self.model.w[k] = mb + (q - mb).detach()
+                    else:
+                        ms = [self.masters[k] for k in keys]
+                        cat = torch.cat(ms, dim=0)
+                        with torch.no_grad():
+                            qcat = fake_quant(cat, fmt).to(dt)
+                        for k, m, q in zip(keys, ms, torch.split(qcat, [t.shape[0] for t in ms])):
+                            mb = m.to(dt)
+                            self.model.w[k] = mb + (q - mb).detach()
+                if hasattr(self.model, "_qat_st"):
+                    self.model._qat_st["last"] = None
+            self.model._cond_cache = {}
 
     @contextlib.contextmanager
     def teacher_view(self):
@@ -196,7 +287,13 @@ class Distilled:
         saved = self.teacher.lora
         self.teacher.lora = {}
         try:
-            yield self.teacher
+            if getattr(self.teacher, "_fq", None) is not None:  # --weights: the original weights and plain linears
+                from pi05_train import fakequant
+
+                with fakequant.reference(self.teacher):
+                    yield self.teacher
+            else:
+                yield self.teacher
         finally:
             self.teacher.lora = saved
 
@@ -270,10 +367,18 @@ class Distilled:
     @torch.no_grad()
     def export(self, out_dir: str, note: dict) -> None:
         if self.lora is not None:
-            export_checkpoint(self.args.model, self.lora.merged(self.teacher.w), self.teacher.cfg, out_dir, note)
+            fq = getattr(self.teacher, "_fq", None)  # --weights: merge into the reference weights, not the deployed
+            w = fq["ref"] if fq is not None else self.teacher.w
+            export_checkpoint(self.args.model, self.lora.merged(w), self.teacher.cfg, out_dir, note)
         else:
-            self.refresh()
-            export_checkpoint(self.args.model, self.model.w, self.cfg, out_dir, note)
+            if getattr(self, "qat_w", None):
+                # Export clean bf16 masters (and clean frozen vision weights) so calibrate_quant quantizes them cleanly.
+                dt = self.model.dtype
+                clean = {**self._frozen_clean, **{k: m.detach().to(dt) for k, m in self.masters.items()}}
+                export_checkpoint(self.args.model, clean, self.cfg, out_dir, note)
+            else:
+                self.refresh()
+                export_checkpoint(self.args.model, self.model.w, self.cfg, out_dir, note)
 
 
 class WeightAverage:
@@ -486,6 +591,11 @@ def main() -> None:
                    help="patches=letterbox under training: SigLIP sees the 160 content patches per camera (not with "
                         "--tokens pool2 or --merge-vit)")
     p.add_argument("--skip", type=int, default=0, help="depth=skip:N under training")
+    p.add_argument("--weights", default=None,
+                   help="deployed numerics under training: a quantisation artifact calibrated on --model (e.g. "
+                        "q1v_a14_s2; pi05_train/fakequant.py: its dequantised weights, its activation quantisation with "
+                        "straight-through gradients); --mode lora, --targets cache. The teacher views, the eval's "
+                        "reference and --export use the reference weights (2026-12-17, strict 5 ms stage 4)")
     p.add_argument("--kv-only", default="none", metavar="A.B.C",
                    help="depth=kv:A.B.C under training: these Gemma layers only project K/V (pi05_vllm/lossy.py; "
                         "instead of --skip, --mode lora)")
@@ -531,6 +641,12 @@ def main() -> None:
                         "Modal reruns a preempted training step")
     p.add_argument("--export-only", action="store_true",
                    help="with --resume: no training; evaluate the saved weights on the dev frames and --export them")
+    p.add_argument("--init-weights", default=None,
+                   help="--mode student: initialize student weights from this checkpoint while keeping --model as the lossless teacher")
+    p.add_argument("--qat-recipe", default=None,
+                   help="--mode student: exact STE weight + activation fake-quantization for a quant_apply.RECIPES recipe (e.g. q4a8_f, q4nv)")
+    p.add_argument("--freeze-vision", action="store_true",
+                   help="--mode student: freeze SigLIP + projector (statically quantized if --qat-recipe) and train Gemma + Expert only")
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--samples", type=int, default=4)
     p.add_argument("--points", type=int, default=3)
@@ -565,6 +681,8 @@ def main() -> None:
             LossyConfig.parse(f"depth=kv:{args.kv_only}")
         except ValueError as e:
             raise SystemExit(f"--kv-only: {e}") from None
+    if args.weights and (args.mode != "lora" or args.targets != "cache"):
+        raise SystemExit("--weights needs --mode lora and --targets cache (the targets come from the cached teacher)")
     if args.energy_weight > 0 and args.objective != "endpoint":
         raise SystemExit("--energy-weight needs --objective endpoint")
     if args.prop != "none" and args.tokens != "pool2":
@@ -610,6 +728,11 @@ def main() -> None:
     t0 = time.time()
     teacher = Pi05Torch(args.model, device=args.device, dtype=getattr(torch, args.dtype))
     robot = int(teacher.cfg.get("robot_action_dim", 8))
+    numerics = None
+    if args.weights:  # the trained model runs the artifact's numerics; teacher_view() and export() undo them
+        from pi05_train import fakequant
+
+        numerics = fakequant.install(teacher, args.weights)
     train = TrainSet([d for d in args.train.split(",") if d], args.model)
     cache, data = None, train
     if args.targets == "cache":
@@ -663,7 +786,8 @@ def main() -> None:
         del st
     feat = args.mode == "student" and (args.kv_weight > 0 or args.tok_weight > 0)
     emit({"event": "start", "mode": args.mode, "train_frames": len(data), "dev_frames": len(dev),
-          "trainable_params": d.num_params(), "load_s": round(time.time() - t0, 1), "args": vars(args)})
+          "trainable_params": d.num_params(), "load_s": round(time.time() - t0, 1), "numerics": numerics,
+          "args": vars(args)})
     loader = torch.utils.data.DataLoader(data, batch_size=args.batch, shuffle=True, num_workers=args.workers,
                                          collate_fn=collate, drop_last=True, persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers > 0 else None)
@@ -815,6 +939,7 @@ def main() -> None:
                                    "merge_vit": args.merge_vit, "prop": args.prop, "objective": args.objective,
                                    "passes": args.passes if args.objective == "endpoint" else None,
                                    "energy_weight": args.energy_weight, "mode": args.mode, "ema": args.ema,
+                                   "weights": args.weights,
                                    "levers": ",".join(lev)})  # the LossyConfig it was trained for
         emit({"event": "export", "dir": args.export})
 
