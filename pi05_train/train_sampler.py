@@ -35,7 +35,6 @@ import pathlib
 import sys
 import time
 
-import numpy as np
 import torch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -45,17 +44,80 @@ if str(ROOT) not in sys.path:
 from pi05_train.data import collate, eval_frames  # noqa: E402
 from pi05_train.distill import CacheSet, TrainSet  # noqa: E402
 from pi05_train.heads import SamplerHead  # noqa: E402
-from pi05_train.model import Pi05Torch, pack_prefix  # noqa: E402
+from pi05_train.model import Pi05Torch, assemble, pack_prefix  # noqa: E402
+from pi05_vllm.token_select import asym192_pool, merged_image_positions, merged_key_bias_tiers  # noqa: E402
+
+
+def _merged_bias_tensor(tokens_mode: str, cams: int, device) -> torch.Tensor:
+    (n1, b1), (n2, b2) = merged_key_bias_tiers(tokens_mode, cams)
+    if n2 > 0:
+        out = torch.empty(n2, device=device, dtype=torch.float32)
+        out[:n1] = b1
+        out[n1:n2] = b2
+        return out
+    return torch.full((n1,), b1, device=device, dtype=torch.float32)
+
+
+def encode_student_prefix(
+    model: Pi05Torch,
+    imgs: torch.Tensor,
+    ids: list[list[int]],
+    *,
+    tokens: str = "all",
+    merge_vit: int | None = None,
+    prop: str = "none",
+    skip: int = 0,
+):
+    """Run vision + prefix with optional early ViT merging (`pool2` / `asym192`), proportional attention, and skip."""
+    if tokens == "all" and merge_vit is None and prop == "none":
+        h, pos, valid, pos0 = pack_prefix(model, imgs, ids)
+        kv = model.prefix(h, pos, valid, skip=skip)
+        return kv, valid, pos0, None
+    b, cams = imgs.shape[:2]
+    if merge_vit is not None:
+        pool_mode = "asym192" if tokens == "asym192" else "pool2"
+        tok = model.vision(imgs.flatten(0, 1), pool_at=merge_vit, pool_mode=pool_mode)
+        rows = tok if pool_mode == "asym192" else tok.view(b, cams * tok.shape[1], -1)
+    else:
+        full = model.vision(imgs.flatten(0, 1)).view(b, cams * 256, -1)
+        if tokens == "asym192":
+            rows = asym192_pool(full.view(b, cams, 256, -1))
+        elif tokens == "pool2":
+            d = full.shape[-1]
+            rows = full.view(b, cams, 8, 2, 8, 2, d).float().mean(dim=(3, 5)).reshape(b, cams * 64, d).to(full.dtype)
+        else:
+            rows = full
+    ipos = (
+        torch.tensor(merged_image_positions(tokens, cams), device=rows.device, dtype=torch.float32)
+        if tokens in ("pool2", "asym192")
+        else torch.arange(cams * 256, device=rows.device, dtype=torch.float32)
+    )
+    img_bias = _merged_bias_tensor(tokens, cams, rows.device) if prop != "none" else None
+    h, pos, valid, bias, pos0 = assemble(model, rows, ipos, img_bias, ids, cams)
+    kv = model.prefix(h, pos, valid, bias=bias if prop in ("prefix", "both") else None, skip=skip)
+    exp_bias = bias if prop in ("expert", "both") else None
+    return kv, valid, pos0, exp_bias
 
 
 class Grid(torch.nn.Module):
-    """K-pass grid from t = 1: t_mid (K = 2) as a sigmoid parameter, and a noise scale."""
+    """K-pass grid from t = 1: t_mid (K = 2) as a sigmoid parameter, and scalar or per-dimension noise scale."""
 
-    def __init__(self, passes: int, t_mid: float, noise_scale: float, learn: bool):
+    def __init__(self, passes: int, t_mid: float, noise_scale: float, learn: bool,
+                 per_dim_noise: bool = False, action_dim: int = 32):
         super().__init__()
         self.passes = passes
+        self.per_dim_noise = per_dim_noise
         self.logit = torch.nn.Parameter(torch.tensor(math.log(t_mid / (1 - t_mid))), requires_grad=learn)
-        self.log_g = torch.nn.Parameter(torch.tensor(math.log(noise_scale)), requires_grad=learn)
+        self.log_g = torch.nn.Parameter(torch.tensor(math.log(noise_scale)), requires_grad=learn and not per_dim_noise)
+        if per_dim_noise:
+            self.log_g_vec = torch.nn.Parameter(
+                torch.full((action_dim,), math.log(noise_scale)), requires_grad=learn
+            )
+        else:
+            self.log_g_vec = None
+
+    def noise_scale_tensor(self) -> torch.Tensor:
+        return self.log_g_vec.exp() if self.log_g_vec is not None else self.log_g.exp()
 
     def times_steps(self):
         if self.passes == 1:
@@ -65,15 +127,21 @@ class Grid(torch.nn.Module):
 
     def describe(self) -> dict:
         times, steps = self.times_steps()
-        return {"times": [float(t.detach()) for t in times], "steps": [float(s.detach()) for s in steps],
-                "noise_scale": float(self.log_g.detach().exp())}
+        out: dict = {"times": [float(t.detach()) for t in times], "steps": [float(s.detach()) for s in steps]}
+        if self.log_g_vec is not None:
+            vec = self.log_g_vec.detach().exp()
+            out["noise_scale"] = float(vec.mean())
+            out["noise_scale_vec"] = [float(x) for x in vec.cpu().tolist()]
+        else:
+            out["noise_scale"] = float(self.log_g.detach().exp())
+        return out
 
 
 def student(model: Pi05Torch, kv, valid, pos0, eps, grid: Grid, head: SamplerHead | None, grad: bool,
             bias: torch.Tensor | None = None):
     times, steps = grid.times_steps()
     b, s = eps.shape[:2]
-    x = eps * grid.log_g.exp()
+    x = eps * grid.noise_scale_tensor()
     hid = None
     with torch.set_grad_enabled(grad):
         for k, (t, h) in enumerate(zip(times, steps)):
@@ -93,29 +161,58 @@ def loss_fn(pred, target, robot: int, w_first: int = 8, tail_weight: float = 0.2
 
 
 @torch.no_grad()
-def evaluate(model, frames, head, grid, robot: int, samples: int = 16, batch: int = 16, skip: int = 0) -> dict:
+def evaluate(
+    model,
+    frames,
+    head,
+    grid,
+    robot: int,
+    samples: int = 16,
+    batch: int = 16,
+    skip: int = 0,
+    *,
+    tokens: str = "all",
+    merge_vit: int | None = None,
+    prop: str = "none",
+    ref_model: Pi05Torch | None = None,
+    ref_memo: dict | None = None,
+) -> dict:
     from pi05_train import fakequant
     from pi05_vllm.sampler import get_schedule  # noqa: F401  (C4's grid by name)
 
     stats = {k: {"mse": [], "mean_s": [], "mean_t": [], "var_s": [], "var_t": []} for k in ("head", "plain", "c4")}
     gen = torch.Generator(device=model.device).manual_seed(1234)
+    has_student_levers = tokens != "all" or merge_vit is not None or prop != "none"
+    memo = {} if ref_memo is None else ref_memo
     for i in range(0, len(frames), batch):
         items = [frames[j] for j in range(i, min(i + batch, len(frames)))]
         imgs, ids, _ = collate(items)
         imgs = imgs.to(model.device)
         deployed = getattr(model, "_fq", None) is not None
-        with fakequant.reference(model):  # the teacher: original weights, full depth
-            h, pos, valid, pos0 = pack_prefix(model, imgs, ids)
-            kv = kv_ref = model.prefix(h, pos, valid)
-            eps = torch.randn(len(items), samples, model.horizon, model.action_dim, device=model.device, generator=gen)
-            target = model.sample(kv_ref, valid, pos0, eps, "euler10")
-        if deployed:
-            h, pos, valid, pos0 = pack_prefix(model, imgs, ids)
-        if deployed or skip:
-            kv = model.prefix(h, pos, valid, skip=skip)
-        outs = {"head": student(model, kv, valid, pos0, eps, grid, head, False),
-                "plain": student(model, kv, valid, pos0, eps, grid, None, False),
-                "c4": model.sample(kv, valid, pos0, eps, "warp4s070", noise_scale=1.03)}
+        eps = torch.randn(len(items), samples, model.horizon, model.action_dim, device=model.device, generator=gen)
+        if i in memo:
+            target = memo[i]
+        elif ref_model is not None:
+            hr, posr, validr, pos0r = pack_prefix(ref_model, imgs, ids)
+            kvr = ref_model.prefix(hr, posr, validr)
+            target = ref_model.sample(kvr, validr, pos0r, eps, "euler10")
+            memo[i] = target
+        else:
+            with fakequant.reference(model):  # the teacher: original weights, full depth
+                hr, posr, validr, pos0r = pack_prefix(model, imgs, ids)
+                kvr = model.prefix(hr, posr, validr)
+                target = model.sample(kvr, validr, pos0r, eps, "euler10")
+                if ref_memo is not None:
+                    memo[i] = target
+        if deployed or skip or has_student_levers or ref_model is not None or i in memo:
+            kv, valid, pos0, exp_bias = encode_student_prefix(
+                model, imgs, ids, tokens=tokens, merge_vit=merge_vit, prop=prop, skip=skip
+            )
+        else:
+            kv, valid, pos0, exp_bias = kvr, validr, pos0r, None
+        outs = {"head": student(model, kv, valid, pos0, eps, grid, head, False, bias=exp_bias),
+                "plain": student(model, kv, valid, pos0, eps, grid, None, False, bias=exp_bias),
+                "c4": model.sample(kv, valid, pos0, eps, "warp4s070", noise_scale=1.03, bias=exp_bias)}
         t8 = target[:, :, :8, :robot]
         for k, o in outs.items():
             o8 = o[:, :, :8, :robot]
@@ -146,9 +243,14 @@ def main() -> None:
     p.add_argument("--t-mid", type=float, default=0.5)
     p.add_argument("--noise-scale", type=float, default=1.0)
     p.add_argument("--learn-grid", action="store_true")
+    p.add_argument("--per-dim-noise", action="store_true",
+                   help="learn a per-action-dimension noise scale vector (requires --learn-grid)")
     p.add_argument("--hidden", type=int, default=512)
+    p.add_argument("--heads", type=int, default=8, help="attention heads in SamplerHead transformer blocks")
     p.add_argument("--no-mix", action="store_true")
     p.add_argument("--blocks", type=int, default=1, help="transformer blocks across the H action rows")
+    p.add_argument("--energy-weight", type=float, default=0.0,
+                   help="weight on off-diagonal paired energy-distance loss against all cached teacher samples")
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--samples", type=int, default=8)
     p.add_argument("--steps", type=int, default=3000)
@@ -165,6 +267,12 @@ def main() -> None:
     p.add_argument("--cache-model", default=None, help="checkpoint the caches were built with (default --model)")
     p.add_argument("--weights", default=None, help="deployed numerics: a quantisation artifact (e.g. q1v)")
     p.add_argument("--skip", type=int, default=0, help="the student's prefix at depth=skip:N")
+    p.add_argument("--tokens", default=None, choices=("all", "pool2", "asym192"),
+                   help="image token layout (default: inherit from model config.json['distilled'], else 'all')")
+    p.add_argument("--merge-vit", type=int, default=None,
+                   help="early SigLIP merge layer (default: inherit from model config.json['distilled'])")
+    p.add_argument("--prop", default=None, choices=("none", "prefix", "expert", "both"),
+                   help="proportional attention lever (default: inherit from model config.json['distilled'])")
     p.add_argument("--tail-weight", type=float, default=0.25, help="loss weight on action steps >= 8 (default 0.25)")
     p.add_argument("--init-head", default=None, help="warm-start SamplerHead & grid from a previously trained head.pt")
     p.add_argument("--out", required=True)
@@ -184,6 +292,19 @@ def main() -> None:
     t0 = time.time()
     model = Pi05Torch(args.model, device=args.device, dtype=getattr(torch, args.dtype))
     robot = int(model.cfg.get("robot_action_dim", 8))
+    dnote = model.cfg.get("distilled") or {}
+    if args.tokens is None:
+        args.tokens = dnote.get("tokens", "all")
+        if args.merge_vit is None and args.tokens in ("pool2", "asym192"):
+            args.merge_vit = dnote.get("merge_vit")
+        if args.prop is None and args.tokens in ("pool2", "asym192"):
+            args.prop = dnote.get("prop", "none")
+    if args.prop is None:
+        args.prop = "none"
+    if args.merge_vit is not None and args.tokens not in ("pool2", "asym192"):
+        raise SystemExit("--merge-vit requires --tokens pool2 or asym192")
+    if args.prop != "none" and args.tokens not in ("pool2", "asym192"):
+        raise SystemExit("--prop requires --tokens pool2 or asym192")
     numerics = None
     if (args.weights or args.skip) and not args.teacher_cache:
         raise SystemExit("--weights / --skip need --teacher-cache: the targets must come from the original model")
@@ -209,8 +330,9 @@ def main() -> None:
                                          collate_fn=collate, drop_last=True, persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers > 0 else None)
     head = SamplerHead(model.width, model.action_dim, model.horizon, args.hidden, mix=not args.no_mix,
-                       blocks=args.blocks).to(model.device)
-    grid = Grid(args.passes, args.t_mid, args.noise_scale, args.learn_grid).to(model.device)
+                       heads=args.heads, blocks=args.blocks).to(model.device)
+    grid = Grid(args.passes, args.t_mid, args.noise_scale, args.learn_grid,
+                per_dim_noise=args.per_dim_noise, action_dim=model.action_dim).to(model.device)
     if args.init_head:
         ck = torch.load(args.init_head, map_location="cpu", weights_only=True)
         head.load_state_dict(ck["head"])
@@ -219,9 +341,15 @@ def main() -> None:
             tm = float(g_in["times"][1])
             with torch.no_grad():
                 grid.logit.fill_(math.log(tm / (1.0 - tm)))
-        if "noise_scale" in g_in:
+        if "noise_scale_vec" in g_in and g_in["noise_scale_vec"] is not None and grid.log_g_vec is not None:
             with torch.no_grad():
-                grid.log_g.fill_(math.log(float(g_in["noise_scale"])))
+                grid.log_g_vec.copy_(torch.tensor(g_in["noise_scale_vec"], device=grid.log_g_vec.device).clamp_min(1e-4).log())
+        elif "noise_scale" in g_in:
+            with torch.no_grad():
+                val = math.log(float(g_in["noise_scale"]))
+                grid.log_g.fill_(val)
+                if grid.log_g_vec is not None:
+                    grid.log_g_vec.fill_(val)
         emit({"event": "init_head", "path": args.init_head, "grid": grid.describe()})
     params = list(head.parameters()) + ([q for q in grid.parameters() if q.requires_grad])
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.01)
@@ -237,9 +365,18 @@ def main() -> None:
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_factor)
     emit({"event": "head", "params": head.num_params(), "grid": grid.describe()})
 
+    ref_memo: dict = {}
+    ref_holder = {"model": None}
+    if args.cache_model and pathlib.Path(args.cache_model).resolve() != pathlib.Path(args.model).resolve():
+        ref_holder["model"] = Pi05Torch(args.cache_model, device=args.device, dtype=getattr(torch, args.dtype))
+
     def run_eval(step):
         head.eval()
-        r = evaluate(model, dev, head, grid, robot, skip=args.skip)
+        r = evaluate(
+            model, dev, head, grid, robot, skip=args.skip,
+            tokens=args.tokens, merge_vit=args.merge_vit, prop=args.prop,
+            ref_model=ref_holder["model"], ref_memo=ref_memo,
+        )
         head.train()
         emit({"event": "eval", "step": step, "grid": grid.describe(), **{k: v for k, v in r.items()}})
 
@@ -248,24 +385,39 @@ def main() -> None:
                     "args": vars(args), "step": step, "model": args.model}, out / "head.pt")
 
     run_eval(0)
+    if ref_holder["model"] is not None:  # ref_memo now holds every batch's teacher targets
+        ref_holder["model"] = None
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     step, t_start, seen = 0, time.time(), 0
     clock["start"] = t_start
     while step < args.steps:
         for imgs, ids, metas in loader:
             with torch.no_grad():
-                h, pos, valid, pos0 = pack_prefix(model, imgs.to(model.device, non_blocking=True), ids)
-                kv = model.prefix(h, pos, valid, skip=args.skip)
+                kv, valid, pos0, exp_bias = encode_student_prefix(
+                    model, imgs.to(model.device, non_blocking=True), ids,
+                    tokens=args.tokens, merge_vit=args.merge_vit, prop=args.prop, skip=args.skip,
+                )
                 if cache is None:
                     eps = torch.randn(len(ids), args.samples, model.horizon, model.action_dim, device=model.device)
-                    target = model.sample(kv, valid, pos0, eps, "euler10")
+                    target = model.sample(kv, valid, pos0, eps, "euler10", bias=exp_bias)
+                    fin_all = target
+                    pick = torch.arange(args.samples)
                 else:  # a fresh subset of the frame's cached noises each step
                     ns = [m["n"] for m in metas]
                     pts, _, fin = cache.trajectory(ns)
                     pick = torch.randperm(cache.samples)[: args.samples]
                     eps = pts[:, pick, 0].to(model.device, non_blocking=True)  # x_0 = the noise
                     target = fin[:, pick].to(model.device, non_blocking=True)
-            pred = student(model, kv, valid, pos0, eps, grid, head, grad=args.learn_grid)
+                    fin_all = fin.to(model.device, non_blocking=True)
+            pred = student(model, kv, valid, pos0, eps, grid, head, grad=args.learn_grid, bias=exp_bias)
             loss = loss_fn(pred, target, robot, tail_weight=args.tail_weight)
+            if args.energy_weight > 0:
+                from pi05_train.train_distill import energy_distance
+
+                loss = loss + args.energy_weight * energy_distance(
+                    pred[:, :, :8, :robot].float(), fin_all[:, :, :8, :robot].float(), pair=pick
+                ).mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)

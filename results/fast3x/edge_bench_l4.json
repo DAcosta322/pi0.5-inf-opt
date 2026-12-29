@@ -1,0 +1,92 @@
+{
+  "device": {
+    "name": "NVIDIA L4",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 58,
+    "vram_mb": 22614.2
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/libero_fast3x",
+    "action_horizon": 10,
+    "action_dim": 7,
+    "lossy": "tokens=asym192,weights=q4a8_p2_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "037015051c08",
+    "arch_profile": {
+      "name": "sm89_l4",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l4.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1443.1,
+    "quant_summary": {
+      "weights": "q4a8_p2_libero_fast3x",
+      "formats": {
+        "lin4": 40,
+        "fp8_channel": 42,
+        "int4_g128": 36
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 9.89,
+  "peak_allocated_mb": 1911.7,
+  "cpu_util_pct_back_to_back": 18.6,
+  "stages_ms": {
+    "vision_embed": 2.582,
+    "prefix": 3.911,
+    "denoise": 1.353,
+    "total": 7.72
+  },
+  "wall_ms": {
+    "n": 300,
+    "mean": 8.047,
+    "p50": 8.033,
+    "p90": 8.226,
+    "p99": 8.595,
+    "p999": 9.194,
+    "max": 9.298
+  },
+  "gpu_ms": {
+    "n": 300,
+    "mean": 7.453,
+    "p50": 7.427,
+    "p90": 7.634,
+    "p99": 7.916,
+    "p999": 8.052,
+    "max": 8.062
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 150,
+    "mean": 7.0,
+    "p50": 6.943,
+    "p90": 7.138,
+    "p99": 7.286,
+    "p999": 15.808,
+    "max": 17.298
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 11.1,
+  "vllm_imported": false
+}

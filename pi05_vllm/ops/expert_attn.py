@@ -93,13 +93,16 @@ def attn_configs() -> list[AttnConfig]:
 
 @triton.jit
 def _attn_update(q, k, v, nmask, m_i, l_i, acc, qk_scale_log2, offs_n, N_BIAS: tl.constexpr,
-                 BIAS_LOG2: tl.constexpr):
+                 BIAS_LOG2: tl.constexpr, N_BIAS2: tl.constexpr = 0, BIAS2_LOG2: tl.constexpr = 0.0):
     """One key block of the online softmax (m_i = -inf, l_i = 0, acc = 0 before the first). An all-masked block leaves
     the state unchanged; a first block gives exactly sum(p) and dot(p, v), as the peeled first block always did.
-    N_BIAS > 0: keys [0, N_BIAS) get +BIAS_LOG2 on their logits (log2 units; lever prop)."""
+    N_BIAS > 0: keys [0, N_BIAS) get +BIAS_LOG2 on their logits (log2 units; lever prop).
+    N_BIAS2 > 0: keys [N_BIAS, N_BIAS2) get +BIAS2_LOG2 on their logits (second proportional tier for asym192)."""
     s = tl.dot(q, tl.trans(k)) * qk_scale_log2
     if N_BIAS > 0:
         s = s + tl.where(offs_n[None, :] < N_BIAS, BIAS_LOG2, 0.0)
+    if N_BIAS2 > 0:
+        s = s + tl.where((offs_n[None, :] >= N_BIAS) & (offs_n[None, :] < N_BIAS2), BIAS2_LOG2, 0.0)
     s = tl.where(nmask[None, :], s, -float("inf"))
     m_new = tl.maximum(m_i, tl.max(s, 1))
     m_safe = tl.where(m_new == -float("inf"), 0.0, m_new)  # nothing seen yet: p = 0, state (0, 0, -inf)
@@ -114,8 +117,8 @@ def _attn_update(q, k, v, nmask, m_i, l_i, acc, qk_scale_log2, offs_n, N_BIAS: t
 def _kv_block(kv_ptr, b, b1, seqlen, lim, offs_d, BLOCK_N: tl.constexpr, D: tl.constexpr):
     """Pointers, key mask and prefix-only mask (slots below lim = seqlen - SUFFIX) of key block b of a split."""
     offs_n = b * BLOCK_N + tl.arange(0, BLOCK_N)
-    nmask = (offs_n < seqlen) & (b < b1)
-    pmask = nmask & ((b + 1) * BLOCK_N <= lim)
+    nmask = offs_n < tl.where(b < b1, seqlen, 0)
+    pmask = offs_n < tl.where((b < b1) & ((b + 1) * BLOCK_N <= lim), seqlen, 0)
     return kv_ptr + offs_n[:, None] * (2 * D) + offs_d[None, :], nmask, pmask
 
 
@@ -144,6 +147,8 @@ def _expert_attn_kernel(
     coop_ptr=None,
     N_BIAS: tl.constexpr = 0,
     BIAS_LOG2: tl.constexpr = 0.0,
+    N_BIAS2: tl.constexpr = 0,
+    BIAS2_LOG2: tl.constexpr = 0.0,
 ):
     """All 120 query rows (15 tokens x 8 heads) share the single KV head: rows = token * 8 + head.
     Split-KV partials are combined by the last-arriving CTA of each row block (graph-safe counter).
@@ -193,23 +198,25 @@ def _expert_attn_kernel(
         if PDL:
             tl.extra.cuda.gdc_wait()
         q = tl.load(q_ptr + offs_m[:, None] * D + offs_d[None, :], mask=mmask[:, None], other=0.0)
-        qm0 = nm0 & (pm0 == 0)  # not preloaded (suffix rows): read now
+        qm0 = nm0 & ~pm0  # not preloaded (suffix rows): read now
         k0 += tl.load(kp0, mask=qm0[:, None], other=0.0)
         v0 += tl.load(kp0 + D, mask=qm0[:, None], other=0.0)
         m_i, l_i, acc = _attn_update(q, k0, v0, nm0, m_i, l_i, acc, qk_scale_log2,
-                                     b0 * BLOCK_N + tl.arange(0, BLOCK_N), N_BIAS, BIAS_LOG2)
+                                     b0 * BLOCK_N + tl.arange(0, BLOCK_N), N_BIAS, BIAS_LOG2, N_BIAS2, BIAS2_LOG2)
         if PRE_BLOCKS >= 2:
-            qm1 = nm1 & (pm1 == 0)
+            qm1 = nm1 & ~pm1
             k1 += tl.load(kp1, mask=qm1[:, None], other=0.0)
             v1 += tl.load(kp1 + D, mask=qm1[:, None], other=0.0)
             m_i, l_i, acc = _attn_update(q, k1, v1, nm1, m_i, l_i, acc, qk_scale_log2,
-                                         (b0 + 1) * BLOCK_N + tl.arange(0, BLOCK_N), N_BIAS, BIAS_LOG2)
+                                         (b0 + 1) * BLOCK_N + tl.arange(0, BLOCK_N), N_BIAS, BIAS_LOG2, N_BIAS2,
+                                         BIAS2_LOG2)
         if PRE_BLOCKS >= 3:
-            qm2 = nm2 & (pm2 == 0)
+            qm2 = nm2 & ~pm2
             k2 += tl.load(kp2, mask=qm2[:, None], other=0.0)
             v2 += tl.load(kp2 + D, mask=qm2[:, None], other=0.0)
             m_i, l_i, acc = _attn_update(q, k2, v2, nm2, m_i, l_i, acc, qk_scale_log2,
-                                         (b0 + 2) * BLOCK_N + tl.arange(0, BLOCK_N), N_BIAS, BIAS_LOG2)
+                                         (b0 + 2) * BLOCK_N + tl.arange(0, BLOCK_N), N_BIAS, BIAS_LOG2, N_BIAS2,
+                                         BIAS2_LOG2)
         b_loop = b0 + PRE_BLOCKS
     else:
         q = tl.load(q_ptr + offs_m[:, None] * D + offs_d[None, :], mask=mmask[:, None], other=0.0)
@@ -220,6 +227,8 @@ def _expert_attn_kernel(
         s = tl.dot(q, tl.trans(k)) * qk_scale_log2
         if N_BIAS > 0:
             s = s + tl.where(offs_n[None, :] < N_BIAS, BIAS_LOG2, 0.0)
+        if N_BIAS2 > 0:
+            s = s + tl.where((offs_n[None, :] >= N_BIAS) & (offs_n[None, :] < N_BIAS2), BIAS2_LOG2, 0.0)
         s = tl.where(nmask[None, :], s, -float("inf"))
         m_new = tl.maximum(m_i, tl.max(s, 1))
         alpha = tl.exp2(m_i - m_new)
@@ -288,19 +297,26 @@ class TritonExpertAttention(ExpertAttention):
         self.pre_blocks = pre_blocks  # how many (1-3) when preloading
         self.balanced = balanced  # even spread of key blocks over the splits
         self.coop = coop  # every CTA combines a slice of columns (needs head_dim % splits == 0)
-        self.key_bias: tuple[int, float] = (0, 0.0)  # lever prop: (keys [0, n) biased, bias in log2 units)
+        self.key_bias: tuple[int, float] = (0, 0.0)   # lever prop tier 1: keys [0, n1) biased (log2 units)
+        self.key_bias2: tuple[int, float] = (0, 0.0)  # lever prop tier 2: keys [n1, n2) biased (log2 units)
         self.set_config(config)
 
+    def set_key_bias(self, n_keys: int, bias: float, n_keys2: int = 0, bias2: float = 0.0) -> None:
+        """Persistently configure 1- or 2-tier proportional attention key bias (natural log units)."""
+        log2e = 1.4426950408889634
+        self.key_bias = (int(n_keys), float(bias) * log2e) if n_keys > 0 else (0, 0.0)
+        self.key_bias2 = (int(n_keys2), float(bias2) * log2e) if n_keys2 > 0 else (0, 0.0)
+
     @contextlib.contextmanager
-    def using_key_bias(self, n_keys: int, bias: float):
-        """+bias (natural log units) on the logits of stash slots [0, n_keys) while capturing or running a lane with
-        lever prop (the expert is shared by every lane; a captured graph keeps the variant it was captured with)."""
-        prev = self.key_bias
-        self.key_bias = (int(n_keys), float(bias) * 1.4426950408889634) if n_keys > 0 else (0, 0.0)
+    def using_key_bias(self, n_keys: int, bias: float, n_keys2: int = 0, bias2: float = 0.0):
+        """+bias (natural log units) on the logits of stash slots [0, n_keys) (and optionally +bias2 on
+        [n_keys, n_keys2)) while capturing or running a lane with lever prop."""
+        prev, prev2 = self.key_bias, self.key_bias2
+        self.set_key_bias(n_keys, bias, n_keys2, bias2)
         try:
             yield
         finally:
-            self.key_bias = prev
+            self.key_bias, self.key_bias2 = prev, prev2
 
     def set_options(self, *, preload: bool | None = None, pre_blocks: int | None = None, balanced: bool | None = None,
                     coop: bool | None = None) -> None:
@@ -368,6 +384,8 @@ class TritonExpertAttention(ExpertAttention):
             coop_ptr=self.coop_locks if coop else None,
             N_BIAS=self.key_bias[0],
             BIAS_LOG2=self.key_bias[1],
+            N_BIAS2=self.key_bias2[0],
+            BIAS2_LOG2=self.key_bias2[1],
             num_warps=cfg.num_warps,
             num_stages=cfg.num_stages,
             launch_pdl=self.pdl,

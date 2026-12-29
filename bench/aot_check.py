@@ -475,12 +475,148 @@ def w4a8_cases():
                            dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, **ep), nw, ns,
                            f"w4a16 {bm}x{bn}x{bk} split={split} w{nw} s{ns} act={ep['ACT']} res={ep['HAS_RES']}",
                            div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_cm"))
-    for scale in (True, False):
+    for scale, a_only in ((True, False), (True, True), (False, False)):
         compile_kernel(w4a8._split_sum_kernel,
                        {"p_ptr": "*fp32", "c_ptr": "*bf16", "bias_ptr": "*bf16", "res_ptr": "*bf16",
                         "as_ptr": "*fp32", "ws_ptr": "*fp32", "M": "i32", "N": "i32"},
-                       dict(BLOCK=1024, SPLIT=4, SCALE=scale, HAS_BIAS=True, ACT=0, HAS_RES=True), 4, 1,
-                       f"split_sum scale={scale}")
+                       dict(BLOCK=1024, SPLIT=4, SCALE=scale, HAS_BIAS=True, ACT=0, HAS_RES=True,
+                            A_ONLY_SCALE=a_only), 4, 1,
+                       f"split_sum scale={scale} a_only={a_only}")
+
+
+def int8_cases():
+    """ops/int8_gemm.py: W8A8 INT8 Tensor-Core GEMM and fused quantizers (compiles on SM87 Orin and newer)."""
+    from pi05_vllm.ops import int8_gemm as i8
+
+    for bm, bn, bk, split, nw, ns in (
+        (64, 128, 64, 1, 4, 3),
+        (128, 128, 64, 1, 8, 3),
+        (64, 64, 64, 4, 4, 3),
+        (64, 64, 64, 2, 4, 3),
+    ):
+        epi = (
+            (
+                dict(HAS_BIAS=False, ACT=0, HAS_RES=False),
+                dict(HAS_BIAS=True, ACT=1, HAS_RES=False),
+                dict(HAS_BIAS=True, ACT=0, HAS_RES=True),
+            )
+            if split == 1
+            else (dict(HAS_BIAS=False, ACT=0, HAS_RES=False),)
+        )
+        for ep in epi:
+            compile_kernel(
+                i8._int8_gemm_kernel,
+                {
+                    "a_ptr": "*i8",
+                    "w_ptr": "*i8",
+                    "c_ptr": "*fp32" if split > 1 else "*bf16",
+                    "bias_ptr": "*bf16",
+                    "res_ptr": "*bf16",
+                    "as_ptr": "*fp32",
+                    "ws_ptr": "*fp32",
+                    **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_cm")},
+                },
+                dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, EVEN_K=True, **ep),
+                nw,
+                ns,
+                f"int8 {bm}x{bn}x{bk} split={split} w{nw} s{ns} act={ep['ACT']} res={ep['HAS_RES']}",
+                div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_cm"),
+            )
+    for pdl in PDL_CHOICES:
+        for res in (False, True):
+            compile_kernel(
+                i8._add_rmsnorm_int8_kernel,
+                {"x_ptr": "*bf16", "res_ptr": "*bf16", "w_ptr": "*fp32", "q_ptr": "*i8", "s_ptr": "*fp32", "N": "i32", "eps": "fp32"},
+                dict(HAS_RES=res, BLOCK=2048, PDL=pdl),
+                8,
+                1,
+                f"add_rmsnorm_int8 res={res} pdl={pdl}",
+            )
+        compile_kernel(
+            i8._gelu_mul_int8_kernel,
+            {"gu_ptr": "*bf16", "q_ptr": "*i8", "s_ptr": "*fp32", "D": "i32"},
+            dict(BLOCK=16384, PDL=pdl),
+            16,
+            1,
+            f"gelu_mul_int8 pdl={pdl}",
+        )
+    compile_kernel(
+        i8._layer_norm_int8_kernel,
+        {"x_ptr": "*bf16", "w_ptr": "*bf16", "b_ptr": "*bf16", "q_ptr": "*i8", "s_ptr": "*fp32", "N": "i32", "eps": "fp32"},
+        dict(BLOCK=2048),
+        4,
+        1,
+        "layer_norm_int8",
+    )
+    # W4A8-INT8 (`int4_g128` unpacked to int8 x `int8_token` on native INT8 Tensor Cores; SM87 Orin+)
+    for bm, bn, bk, split, nw, ns in (
+        (64, 128, 64, 1, 4, 3),
+        (64, 64, 128, 4, 4, 3),
+        (64, 64, 64, 2, 4, 3),
+    ):
+        epi = (
+            (
+                dict(HAS_BIAS=False, ACT=0, HAS_RES=False),
+                dict(HAS_BIAS=True, ACT=1, HAS_RES=False),
+                dict(HAS_BIAS=True, ACT=0, HAS_RES=True),
+            )
+            if split == 1
+            else (dict(HAS_BIAS=False, ACT=0, HAS_RES=False),)
+        )
+        for ep in epi:
+            compile_kernel(
+                i8._w4a8_int8_gemm_kernel,
+                {
+                    "a_ptr": "*i8",
+                    "w_ptr": "*u8",
+                    "ws_ptr": "*fp32",
+                    "c_ptr": "*fp32" if split > 1 else "*bf16",
+                    "bias_ptr": "*bf16",
+                    "res_ptr": "*bf16",
+                    "as_ptr": "*fp32",
+                    **{x: "i32" for x in ("M", "N", "KS", "stride_am", "stride_wn", "stride_ws", "stride_cm")},
+                },
+                dict(BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, SPLIT=split > 1, **ep),
+                nw,
+                ns,
+                f"w4a8_int8 {bm}x{bn}x{bk} split={split} w{nw} s{ns} act={ep['ACT']} res={ep['HAS_RES']}",
+                div16=("M", "N", "KS", "stride_am", "stride_wn", "stride_cm"),
+            )
+    # Fused patch_embed, 2-camera varlen vit attention, and batched KV-only RoPE stash
+    from pi05_vllm.ops import rope_stash as rs
+    from pi05_vllm.ops import vit_kernels as vk
+
+    compile_kernel(
+        vk._patch_embed_kernel,
+        {"pix_ptr": "*u8", "w_ptr": "*bf16", "b_ptr": "*fp32", "pos_ptr": "*fp32", "out_ptr": "*bf16",
+         **{x: "i32" for x in ("M", "N", "stride_wn", "stride_pos", "stride_cm")}},
+        dict(GRID=16, PATCH=14, K_REAL=588, K_PAD=640, BLOCK_M=64, BLOCK_N=64, BLOCK_K=64),
+        4, 2, "patch_embed 64x64x64",
+        div16=("M", "N", "stride_wn", "stride_pos", "stride_cm"),
+    )
+    for s0, s1, bm in ((64, 64, 16), (64, 128, 16)):
+        compile_kernel(
+            vk._vit_attn_2cam_kernel,
+            {"qkv_ptr": "*bf16", "out_ptr": "*bf16", "scale_log2": "fp32"},
+            dict(S0=s0, S1=s1, D_MODEL=1152, HD=72, BLOCK_M=bm, BLOCK_N=64, D0=64, D1=16),
+            4, 1, f"vit_attn_2cam ({s0},{s1}) bm={bm}",
+        )
+    for pdl in PDL_CHOICES:
+        compile_kernel(
+            rs._rope_stash_kv_batch_kernel,
+            {"kv_in_ptr": "*bf16", "pos_ptr": "*i64", "cos_ptr": "*fp32", "sin_ptr": "*fp32", "kv_out_ptr": "*bf16",
+             **{x: "i32" for x in ("kv_in_stride", "kv_layer_stride", "kv_out_stride", "max_pos", "num_slots")}},
+            dict(HEAD_DIM=256, PDL=pdl),
+            4, 1, f"rope_stash_kv_batch pdl={pdl}",
+        )
+    compile_kernel(
+        i8._int8_token_quant_kernel,
+        {"x_ptr": "*bf16", "q_ptr": "*i8", "s_ptr": "*fp32", "N": "i32"},
+        dict(BLOCK=4096),
+        8,
+        1,
+        "int8_token_quant",
+    )
 
 
 if __name__ == "__main__":
@@ -492,7 +628,7 @@ if __name__ == "__main__":
         idx = args.index("--arches")
         arches = [int(a.removeprefix("sm_")) for a in args[idx + 1].split(",") if a]
         args = args[:idx] + args[idx + 2:]
-    default_which = ["skinny_fused", "lane", "act_quant", "nodes", "nodes_sweep", "splitk", "attn", "vit", "vitpar", "w4a8", "prefetch"]
+    default_which = ["skinny_fused", "lane", "act_quant", "nodes", "nodes_sweep", "splitk", "attn", "vit", "vitpar", "w4a8", "int8", "prefetch"]
     which = args or default_which
     total_fails = []
     for arch in arches:

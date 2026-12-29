@@ -1,0 +1,51 @@
+{
+ "ref": "results/r2_libero_mesa/ref",
+ "arm": "results/fast3x/r2_libero_clean/tokens-asym192+merge-vit_3+prop-both+weights-q1v_p2_libero_fast3x+kernels-best+depth-skip_2+head-libero_fast3x_h_fp8+head_dtype-bf16",
+ "pairs": 1000,
+ "unpaired": {
+  "ref": 0,
+  "arm": 0
+ },
+ "alpha": 0.05,
+ "margin": 0.02,
+ "success": {
+  "margin": 0.02,
+  "estimate": 0.012,
+  "se": 0.00985654681678706,
+  "lower_normal": -0.004212576780809177,
+  "lower_bootstrap": -0.004000000000000001,
+  "pass": true
+ },
+ "pass": true,
+ "overall": {
+  "pairs": 1000,
+  "ref_success": 0.922,
+  "arm_success": 0.934,
+  "difference": 0.012,
+  "se": 0.00985654681678706,
+  "only_ref_succeeds": 43,
+  "only_arm_succeeds": 55
+ },
+ "by_perturbation": {
+  "None": {
+   "pairs": 1000,
+   "ref_success": 0.922,
+   "arm_success": 0.934,
+   "difference": 0.012,
+   "se": 0.00985654681678706,
+   "only_ref_succeeds": 43,
+   "only_arm_succeeds": 55
+  }
+ },
+ "by_suite": {
+  "libero_10": {
+   "pairs": 1000,
+   "ref_success": 0.922,
+   "arm_success": 0.934,
+   "difference": 0.012,
+   "se": 0.00985654681678706,
+   "only_ref_succeeds": 43,
+   "only_arm_succeeds": 55
+  }
+ }
+}

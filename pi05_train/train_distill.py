@@ -60,16 +60,41 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pi05_train.data import augment_images, collate, eval_frames  # noqa: E402
+from pi05_train.data import augment_images, augment_images_multicam, collate, eval_frames  # noqa: E402
 from pi05_train.distill import (CacheSet, LoRA, TrainSet, export_checkpoint, ffn_importance, ffn_keep_indices,  # noqa: E402
                                 ffn_ls_down, ffn_stats, lora_targets, parse_keep, prune_ffn, student_config,
                                 student_weights)
 from pi05_train.model import Pi05Torch, assemble, pack_prefix  # noqa: E402
-from pi05_vllm.lossy import LETTERBOX_ROWS, PROP_BIAS, LossyConfig  # noqa: E402
+from pi05_vllm.lossy import LETTERBOX_ROWS, LossyConfig  # noqa: E402
 from pi05_vllm.sampler import get_schedule  # noqa: E402
+from pi05_vllm.token_select import asym192_pool, merged_image_positions, merged_key_bias_tiers  # noqa: E402
 from pi05_train.train_tokens import cached_targets, weighted_mse  # noqa: E402
 
 FROZEN = ("prefix_lm.embed_tokens.weight",)  # student mode: never trained (the prompt's token embedding)
+
+# 2x+ student architecture preset: 10L Gemma/Expert + 14L SigLIP (keeps first 3 pre-merge SigLIP & boundary Gemma).
+FAST2X_KEEP_TEXT = "0,1,3,5,8,11,14,15,16,17"
+FAST2X_KEEP_VIT = "0,1,2,4,6,9,12,15,18,21,23,24,25,26"
+# 3x+ student architecture preset: 8L Gemma/Expert + 10L SigLIP (exact subset of FAST2X for progressive warm-start)
+# paired with --ffn-keep 8192 --ffn-ls (50% Gemma MLP width pruning).
+FAST3X_KEEP_TEXT = "0,1,5,8,14,15,16,17"
+FAST3X_KEEP_VIT = "0,1,4,6,12,15,21,24,25,26"
+# 3x+ high-wrist-precision preset: 9L Gemma/Expert + 12L SigLIP (keeps all 3 pre-merge SigLIP layers for asym192
+# merge=vit:3; exact subset of FAST2X for progressive warm-start from checkpoints/{libero,droid}_fast2x_s1)
+# paired with --ffn-keep 8192 --ffn-ls.
+FAST3X_ASYM_KEEP_TEXT = "0,1,3,5,8,14,15,16,17"
+FAST3X_ASYM_KEEP_VIT = "0,1,2,4,6,9,12,15,18,21,24,26"
+
+
+def merged_image_bias(tokens_mode: str, cams: int, device) -> torch.Tensor:
+    """Per-token proportional attention bias vector for `pool2` (+log 4) or `asym192` (+log 4 ext, +log 2 wrist)."""
+    (n1, b1), (n2, b2) = merged_key_bias_tiers(tokens_mode, cams)
+    if n2 > 0:
+        out = torch.empty(n2, device=device, dtype=torch.float32)
+        out[:n1] = b1
+        out[n1:n2] = b2
+        return out
+    return torch.full((n1,), b1, device=device, dtype=torch.float32)
 
 
 def pool2_rows(tok: torch.Tensor, cams: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -140,10 +165,39 @@ class Distilled:
             self.keep_vit = parse_keep(args.keep_vit, teacher.VL)
             if self.keep_text[-1] != teacher.L - 1:
                 raise SystemExit("--keep-text must keep the last layer (its K/V feed the expert's last layer)")
-            src_w = teacher.w
+            init_m = None
+            src_kt = list(self.keep_text)
             if args.init_weights:
-                src_w = Pi05Torch(args.init_weights, device=teacher.device, dtype=teacher.dtype).w
-            sw = student_weights(src_w, self.keep_text, self.keep_vit)
+                init_m = Pi05Torch(args.init_weights, device=teacher.device, dtype=teacher.dtype)
+                if init_m.L == len(self.keep_text) and init_m.VL == len(self.keep_vit):
+                    sw = dict(init_m.w)
+                    src_kt = list(range(init_m.L))
+                elif init_m.L == teacher.L and init_m.VL == teacher.VL:
+                    sw = student_weights(init_m.w, self.keep_text, self.keep_vit)
+                    src_kt = list(self.keep_text)
+                else:
+                    inote = init_m.cfg.get("distilled") or {}
+                    init_kt = inote.get("keep_text")
+                    init_kv = inote.get("keep_vit")
+                    if (
+                        init_kt is not None
+                        and init_kv is not None
+                        and set(self.keep_text).issubset(init_kt)
+                        and set(self.keep_vit).issubset(init_kv)
+                    ):
+                        rel_kt = [init_kt.index(t) for t in self.keep_text]
+                        rel_kv = [init_kv.index(v) for v in self.keep_vit]
+                        sw = student_weights(init_m.w, rel_kt, rel_kv)
+                        src_kt = rel_kt
+                    else:
+                        raise SystemExit(
+                            f"--init-weights {args.init_weights} has (L={init_m.L}, VL={init_m.VL}, "
+                            f"keep_text={init_kt}, keep_vit={init_kv}), matching neither student "
+                            f"({len(self.keep_text)}, {len(self.keep_vit)}), teacher ({teacher.L}, {teacher.VL}), "
+                            f"nor a superset of keep_text/keep_vit"
+                        )
+            else:
+                sw = student_weights(teacher.w, self.keep_text, self.keep_vit)
             note = {"teacher": str(args.model), "mode": "student"}
             if args.init_weights:
                 note["init_weights"] = str(args.init_weights)
@@ -151,28 +205,46 @@ class Distilled:
                 note["qat_recipe"] = str(args.qat_recipe)
             if "distilled" in teacher.cfg:  # a student of a student: keep the base's record
                 note["teacher_distilled"] = teacher.cfg["distilled"]
-            if args.ffn_keep:  # Gemma MLP width pruning: the teacher's most important channels per kept layer
-                width = teacher.w["prefix_lm.layers.0.mlp.gate_proj.weight"].shape[0]
+            if args.ffn_keep:  # Gemma MLP width pruning: most important channels of the source weights per kept layer
+                cur_width = sw["prefix_lm.layers.0.mlp.gate_proj.weight"].shape[0]
+                if cur_width == args.ffn_keep:
+                    note.update(ffn_keep=args.ffn_keep, ffn_ls=bool(args.ffn_ls))
+                else:
+                    src_m = init_m if init_m is not None else teacher
+                    if init_m is not None:
+                        from pi05_train.train_sampler import encode_student_prefix
 
-                def run(m, item):  # the teacher's prefix under the levers it was trained with
-                    imgs, ids, _ = collate([item])
-                    self.teacher_features(m, imgs.to(m.device), ids)
+                        inote = init_m.cfg.get("distilled") or {}
+                        i_tok = inote.get("tokens", "all")
+                        i_mv = inote.get("merge_vit")
+                        i_prop = inote.get("prop", "none")
 
-                stats = ffn_stats(teacher, calib_frames or [], run, layers=set(self.keep_text),
-                                  covariance=args.ffn_ls)
-                imp = ffn_importance(teacher, None, stats=stats)
-                keep = ffn_keep_indices(imp, self.keep_text, args.ffn_keep, width)
-                sw = prune_ffn(sw, {j: keep[t] for j, t in enumerate(self.keep_text)})
-                if args.ffn_ls:  # refit the kept down_proj columns to the full MLP output (least squares)
-                    for j, t in enumerate(self.keep_text):
-                        if t in stats:
-                            k = f"prefix_lm.layers.{j}.mlp.down_proj.weight"
-                            sw[k] = ffn_ls_down(teacher.w[f"prefix_lm.layers.{t}.mlp.down_proj.weight"],
-                                                stats[t]["cov"], keep[t]).to(sw[k].device, sw[k].dtype)
-                del stats
-                kept = [float(imp[t][keep[t]].sum() / imp[t].sum()) for t in self.keep_text if t in imp]
-                note.update(ffn_keep=args.ffn_keep, ffn_ls=bool(args.ffn_ls),
-                            ffn_importance_kept=[round(x, 4) for x in kept])
+                        def run(m, item):  # init_m's prefix under its own levers (skip=0 so all non-last MLPs fire)
+                            imgs, ids, _ = collate([item])
+                            encode_student_prefix(m, imgs.to(m.device), ids, tokens=i_tok, merge_vit=i_mv, prop=i_prop, skip=0)
+                    else:
+                        def run(m, item):  # the teacher's prefix under the levers it was trained with
+                            imgs, ids, _ = collate([item])
+                            self.teacher_features(m, imgs.to(m.device), ids)
+
+                    stats = ffn_stats(src_m, calib_frames or [], run, layers=set(src_kt), covariance=args.ffn_ls)
+                    imp = ffn_importance(src_m, None, stats=stats)
+                    keep = ffn_keep_indices(imp, src_kt, args.ffn_keep, cur_width)
+                    sw = prune_ffn(sw, {j: keep[t] for j, t in enumerate(src_kt)})
+                    if args.ffn_ls:  # refit the kept down_proj columns to src_m's own full MLP output (least squares)
+                        for j, t in enumerate(src_kt):
+                            if t in stats:
+                                k = f"prefix_lm.layers.{j}.mlp.down_proj.weight"
+                                sw[k] = ffn_ls_down(src_m.w[f"prefix_lm.layers.{t}.mlp.down_proj.weight"],
+                                                    stats[t]["cov"], keep[t]).to(sw[k].device, sw[k].dtype)
+                    del stats
+                    kept = [float(imp[t][keep[t]].sum() / imp[t].sum()) for t in src_kt if t in imp]
+                    note.update(ffn_keep=args.ffn_keep, ffn_ls=bool(args.ffn_ls),
+                                ffn_importance_kept=[round(x, 4) for x in kept])
+            if init_m is not None:
+                del init_m
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
             self.cfg = student_config(teacher.cfg, self.keep_text, self.keep_vit, note)
             if args.ffn_keep:
                 self.cfg["text_config"]["intermediate_size"] = args.ffn_keep
@@ -302,25 +374,35 @@ class Distilled:
         ctx = contextlib.nullcontext() if (self.grad_vision and torch.is_grad_enabled()) else torch.no_grad()
         with ctx:
             patches = letterbox_patches(imgs.device) if self.args.patches == "letterbox" else None
-            tok = self.model.vision(imgs.flatten(0, 1), patches=patches, checkpoint=self.grad_vision,
-                                    pool_at=self.args.merge_vit, drop=self.vit_drop, par=self.vit_par)
+            pool_mode = "asym192" if self.args.tokens == "asym192" else "pool2"
+            tok = self.model.vision(
+                imgs.flatten(0, 1), patches=patches, checkpoint=self.grad_vision,
+                pool_at=self.args.merge_vit, pool_mode=pool_mode, drop=self.vit_drop, par=self.vit_par,
+            )
+        if self.args.merge_vit is not None and pool_mode == "asym192":
+            return tok
         return tok.view(b, self.cams * tok.shape[1], -1)
 
     def prefix(self, imgs: torch.Tensor, ids, checkpoint: bool):
         """(kv, valid, pos0, image tokens before pooling) of the trained model with its levers."""
         tok = self.image_tokens(imgs)
-        if self.args.merge_vit is not None:  # pool2's tokens straight out of SigLIP, at pool2's positions
-            rows, ipos = tok, pool2_positions(self.cams, tok.device)
+        if self.args.merge_vit is not None:  # pool2 / asym192 tokens straight out of SigLIP
+            rows = tok
+            ipos = torch.tensor(merged_image_positions(self.args.tokens, self.cams), device=tok.device,
+                                dtype=torch.float32)
         elif self.args.tokens == "pool2":
             rows, ipos = pool2_rows(tok, self.cams)
+        elif self.args.tokens == "asym192":
+            rows = asym192_pool(tok.view(tok.shape[0], self.cams, 256, -1))
+            ipos = torch.tensor(merged_image_positions("asym192", self.cams), device=tok.device, dtype=torch.float32)
         elif self.args.patches == "letterbox":
             rows, ipos = tok, letterbox_positions(self.cams, tok.device)
         else:
             rows = tok
             ipos = torch.arange(self.cams * 256, device=tok.device, dtype=torch.float32)
         img_bias = None
-        if self.args.prop != "none":  # lever prop: each pooled token stands for 4 patches
-            img_bias = torch.full((rows.shape[1],), PROP_BIAS, device=rows.device)
+        if self.args.prop != "none":  # lever prop: 1-tier (+log 4) for pool2, 2-tier (+log 4 / +log 2) for asym192
+            img_bias = merged_image_bias(self.args.tokens, self.cams, rows.device)
         h, pos, valid, bias, pos0 = assemble(self.model, rows, ipos, img_bias, ids, self.cams)
         kv = self.model.prefix(h, pos, valid, bias=bias if self.args.prop in ("prefix", "both") else None,
                                skip=self.args.skip, checkpoint=checkpoint, kv_only=self.kv_only)
@@ -334,27 +416,39 @@ class Distilled:
         bias under the teacher's levers)."""
         lev, b, full = self.t_lev, imgs.shape[0], None
         if lev["merge_vit"] is not None:
-            rows = t.vision(imgs.flatten(0, 1), pool_at=lev["merge_vit"]).view(b, self.cams * 64, -1)
-            ipos = pool2_positions(self.cams, t.device)
+            t_mode = "asym192" if lev["tokens"] == "asym192" else "pool2"
+            tok_t = t.vision(imgs.flatten(0, 1), pool_at=lev["merge_vit"], pool_mode=t_mode)
+            rows = tok_t if t_mode == "asym192" else tok_t.view(b, self.cams * tok_t.shape[1], -1)
+            ipos = torch.tensor(merged_image_positions(t_mode, self.cams), device=t.device, dtype=torch.float32)
         else:
             full = t.vision(imgs.flatten(0, 1)).view(b, self.cams * 256, -1)
             if lev["tokens"] == "pool2":
                 rows, ipos = pool2_rows(full, self.cams)
+            elif lev["tokens"] == "asym192":
+                rows = asym192_pool(full.view(b, self.cams, 256, -1))
+                ipos = torch.tensor(merged_image_positions("asym192", self.cams), device=t.device, dtype=torch.float32)
             else:
                 rows, ipos = full, torch.arange(self.cams * 256, device=t.device, dtype=torch.float32)
-        ib = torch.full((rows.shape[1],), PROP_BIAS, device=t.device) if lev["prop"] != "none" else None
+        ib = merged_image_bias(lev["tokens"], self.cams, t.device) if lev["prop"] != "none" else None
         h, pos, valid, bias, pos0 = assemble(t, rows, ipos, ib, ids, self.cams)
         kv = t.prefix(h, pos, valid, bias=bias if lev["prop"] in ("prefix", "both") else None)
-        t_pooled = lev["merge_vit"] is not None or lev["tokens"] == "pool2"
-        s_pooled = self.args.merge_vit is not None or self.args.tokens == "pool2"
-        if self.args.merge_vit is not None:  # the student's 128 merged tokens: the teacher's 2x2 means
-            tok_ref = rows if t_pooled else pool2_rows(full, self.cams)[0]
+        t_layout = lev["tokens"] if (lev["merge_vit"] is not None or lev["tokens"] in ("pool2", "asym192")) else "all"
+        s_layout = self.args.tokens if (self.args.merge_vit is not None or self.args.tokens in ("pool2", "asym192")) else "all"
+        if self.args.merge_vit is not None:
+            if t_layout == s_layout:
+                tok_ref = rows
+            elif full is None:
+                raise SystemExit("--tok-weight: teacher and student merge inside SigLIP with different token layouts")
+            elif self.args.tokens == "asym192":
+                tok_ref = asym192_pool(full.view(b, self.cams, 256, -1))
+            else:
+                tok_ref = pool2_rows(full, self.cams)[0]
         elif self.args.patches == "letterbox":  # the teacher's tokens at the student's 320 content patches
             lb = letterbox_patches(t.device)
             tok_ref = torch.cat([full[:, c * 256 + lb] for c in range(self.cams)], dim=1)
         else:  # SigLIP's 512 tokens before pooling
             tok_ref = full
-        same_rows = t_pooled == s_pooled and self.args.patches == "all"  # letterbox: 320 student rows against 512
+        same_rows = (t_layout == s_layout) and self.args.patches == "all"
         return (kv, valid, rows.shape[1], same_rows, tok_ref, pos0,
                 bias if lev["prop"] in ("expert", "both") else None)
 
@@ -572,6 +666,9 @@ def main() -> None:
                    help="share of frames augmented as openpi trains pi0.5 (exterior camera: 95%% crop, resize, "
                         "rotation within 5 degrees; every camera: brightness, contrast, saturation); needs "
                         "--targets online")
+    p.add_argument("--augment-mode", default="openpi", choices=("openpi", "multi_cam"),
+                   help="openpi: exterior 95%% crop + ColorJitter; multi_cam: independent per-camera content-box "
+                        "crop U(0.84, 1.00) + focus blur + photometric/sensor jitter (preserves letterbox bars)")
     p.add_argument("--on-policy", type=float, default=0.0,
                    help="--targets online: share of each frame's samples whose points follow the trained model's "
                         "own euler10 trajectory (no gradient through it); the targets stay the teacher's velocity")
@@ -580,7 +677,10 @@ def main() -> None:
                         "starts from --samples of them, and the energy term compares with the teacher's samples "
                         "from all of them")
     p.add_argument("--dev", default=str(ROOT / "data/droid101_dev.npz"))
-    p.add_argument("--tokens", default="all", choices=("all", "pool2"))
+    p.add_argument("--tokens", default="all", choices=("all", "pool2", "asym192"))
+    p.add_argument("--arch-preset", default="none", choices=("none", "fast2x", "fast3x", "fast3x_asym"),
+                   help="named student layer-pruning preset (fast2x: 10L/14L; fast3x: 8L/10L + ffn_keep=8192; "
+                        "fast3x_asym: 9L/12L + ffn_keep=8192 keeping 3 pre-merge SigLIP layers for asym192)")
     p.add_argument("--vit-drop", default="none",
                    help="vitdrop=A:B under training: SigLIP layers A..B-1 do not run (pi05_vllm/lossy.py; with "
                         "--patches all and no --merge-vit)")
@@ -600,13 +700,13 @@ def main() -> None:
                    help="depth=kv:A.B.C under training: these Gemma layers only project K/V (pi05_vllm/lossy.py; "
                         "instead of --skip, --mode lora)")
     p.add_argument("--merge-vit", type=int, default=None,
-                   help="merge=vit:K under training (needs --tokens pool2): SigLIP averages 2x2 patches before its "
+                   help="merge=vit:K under training (needs --tokens pool2|asym192): SigLIP pools patches before its "
                         "layer K (the trained model's own index)")
     p.add_argument("--towers", default="prefix,expert", help="lora: adapters on prefix, expert, siglip")
     p.add_argument("--rank", type=int, default=32)
     p.add_argument("--alpha", type=float, default=None, help="lora scale alpha / rank (default alpha = rank)")
-    p.add_argument("--keep-text", default="every:2", help="student: Gemma + expert layers kept (list, every:K)")
-    p.add_argument("--keep-vit", default="every:2", help="student: SigLIP layers kept")
+    p.add_argument("--keep-text", default=None, help="student: Gemma + expert layers kept (list, every:K)")
+    p.add_argument("--keep-vit", default=None, help="student: SigLIP layers kept")
     p.add_argument("--ffn-keep", type=int, default=0,
                    help="student: Gemma MLP channels kept per layer (of 16384), the teacher's most important ones "
                         "(mean |activation| x down_proj column norm on --ffn-calib frames); 0 keeps all")
@@ -621,8 +721,11 @@ def main() -> None:
                         "teacher's 10-step samples for the same noises (deploy with schedule=euler<K>)")
     p.add_argument("--passes", type=int, default=1, help="endpoint: expert passes (1 or 2)")
     p.add_argument("--energy-weight", type=float, default=0.0,
-                   help="endpoint: weight of the energy distance between each frame's samples and its 8 cached "
+                   help="endpoint or meanflow: weight of the energy distance between each frame's samples and its 8 cached "
                         "teacher samples (first 8 actions, robot dims), against collapse toward the mean")
+    p.add_argument("--meanflow-weight", type=float, default=0.0,
+                   help="velocity + cache: auxiliary 1-pass t=1 MeanFlow consistency loss (eps - v(eps, t=1)) vs x0_t, "
+                        "training a single checkpoint simultaneously for 1-pass and 2-pass decoding")
     p.add_argument("--cache-model", default=None,
                    help="checkpoint the teacher caches were built with (default --model): lets --model be a trained "
                         "student that keeps learning the original's targets; the feature terms and the eval's "
@@ -668,6 +771,35 @@ def main() -> None:
     p.add_argument("--export", default=None, help="write a checkpoint directory here at the end")
     p.add_argument("--out", required=True)
     args = p.parse_args()
+    if args.arch_preset == "fast2x":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset fast2x requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = FAST2X_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = FAST2X_KEEP_VIT
+    elif args.arch_preset == "fast3x":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset fast3x requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = FAST3X_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = FAST3X_KEEP_VIT
+        if args.ffn_keep == 0:
+            args.ffn_keep = 8192
+    elif args.arch_preset == "fast3x_asym":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset fast3x_asym requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = FAST3X_ASYM_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = FAST3X_ASYM_KEEP_VIT
+        if args.ffn_keep == 0:
+            args.ffn_keep = 8192
+    if args.keep_text is None:
+        args.keep_text = "every:2"
+    if args.keep_vit is None:
+        args.keep_vit = "every:2"
     if args.lr is None:
         args.lr = 2e-4 if args.mode == "lora" else 3e-5
     if not 1 <= args.passes <= 4:
@@ -683,21 +815,23 @@ def main() -> None:
             raise SystemExit(f"--kv-only: {e}") from None
     if args.weights and (args.mode != "lora" or args.targets != "cache"):
         raise SystemExit("--weights needs --mode lora and --targets cache (the targets come from the cached teacher)")
-    if args.energy_weight > 0 and args.objective != "endpoint":
-        raise SystemExit("--energy-weight needs --objective endpoint")
-    if args.prop != "none" and args.tokens != "pool2":
-        raise SystemExit("--prop needs --tokens pool2 (it biases the pooled image tokens)")
-    if args.merge_vit is not None and args.tokens != "pool2":
-        raise SystemExit("--merge-vit needs --tokens pool2 (its tokens have pool2's layout)")
+    if args.meanflow_weight > 0 and (args.objective != "velocity" or args.targets != "cache"):
+        raise SystemExit("--meanflow-weight needs --objective velocity and --targets cache")
+    if args.energy_weight > 0 and args.objective != "endpoint" and args.meanflow_weight <= 0:
+        raise SystemExit("--energy-weight needs --objective endpoint or --meanflow-weight > 0")
+    if args.prop != "none" and args.tokens not in ("pool2", "asym192"):
+        raise SystemExit("--prop needs --tokens pool2 or asym192 (it biases the pooled image tokens)")
+    if args.merge_vit is not None and args.tokens not in ("pool2", "asym192"):
+        raise SystemExit("--merge-vit needs --tokens pool2 or asym192")
     if args.vit_drop != "none" or args.vit_par != "none":
         try:  # the levers' own checks (range, patches=all, no merge, not both)
             LossyConfig.parse(f"vitdrop={args.vit_drop},vitpar={args.vit_par}"
                               + (",patches=letterbox" if args.patches != "all" else "")
-                              + (f",tokens=pool2,merge=vit:{args.merge_vit}" if args.merge_vit is not None else ""))
+                              + (f",tokens={args.tokens},merge=vit:{args.merge_vit}" if args.merge_vit is not None else ""))
         except ValueError as e:
             raise SystemExit(f"--vit-drop / --vit-par: {e}") from None
     if args.patches != "all" and (args.tokens != "all" or args.merge_vit is not None):
-        raise SystemExit("--patches letterbox trains on all content tokens: not with --tokens pool2 or --merge-vit")
+        raise SystemExit("--patches letterbox trains on all content tokens: not with --tokens pool2|asym192 or --merge-vit")
     if args.resume and args.mode not in ("student", "lora"):
         raise SystemExit("--resume supports --mode student and --mode lora")
     if args.export_only and not args.resume:
@@ -845,11 +979,15 @@ def main() -> None:
         for imgs, ids, metas in loader:
             imgs = imgs.to(teacher.device, non_blocking=True)
             if args.augment > 0:  # the student and the teacher see the same augmented frames
-                imgs = augment_images(imgs, args.augment)
+                if args.augment_mode == "multi_cam":
+                    imgs = augment_images_multicam(imgs, args.augment)
+                else:
+                    imgs = augment_images(imgs, args.augment)
             b = len(ids)
             d.refresh()
             kv, valid, pos0, tok = d.prefix(imgs, ids, checkpoint=True)
             loss_e = zero
+            loss_mf = zero
             tf = None
             if feat or args.targets == "online":  # the teacher's prefix under its own levers (no gradient)
                 with torch.no_grad(), d.teacher_view() as t:
@@ -858,12 +996,42 @@ def main() -> None:
                 if args.targets == "online":
                     x_sel, t_sel, v_t = online_targets(
                         d, tf, b, args.samples, args.points, args.on_policy,
-                        lambda x, tt: d.model.velocity(kv, valid, pos0, x, tt, bias=d.exp_bias))
+                        lambda x, tt, kv=kv, valid=valid, pos0=pos0: d.model.velocity(
+                            kv, valid, pos0, x, tt, bias=d.exp_bias
+                        ),
+                    )
+                    v_s = d.model.velocity(kv, valid, pos0, x_sel, t_sel, bias=d.exp_bias)
+                    loss_v = weighted_mse(v_s, v_t, robot)
+                elif args.meanflow_weight > 0:
+                    pts, vel, fin = cache.trajectory([m["n"] for m in metas])
+                    pick = torch.randperm(cache.samples)[: args.samples]
+                    sel = torch.randperm(len(cache.times))[: args.points]
+                    x_sel = pts[:, pick][:, :, sel].flatten(1, 2).to(teacher.device, non_blocking=True)
+                    v_t = vel[:, pick][:, :, sel].flatten(1, 2).to(teacher.device, non_blocking=True)
+                    t_sel = torch.tensor([cache.times[k] for k in sel.tolist()], device=teacher.device).repeat(
+                        args.samples
+                    ).expand(b, -1)
+                    eps = pts[:, pick, 0].to(teacher.device, non_blocking=True)
+                    x0_t = fin[:, pick].to(teacher.device, non_blocking=True)
+                    t_ones = torch.ones((b, args.samples), device=teacher.device)
+                    n_traj = x_sel.shape[1]
+                    v_all = d.model.velocity(
+                        kv, valid, pos0, torch.cat([x_sel, eps], dim=1), torch.cat([t_sel, t_ones], dim=1),
+                        bias=d.exp_bias,
+                    )
+                    v_s, v_mf = v_all[:, :n_traj], v_all[:, n_traj:]
+                    loss_v = weighted_mse(v_s, v_t, robot)
+                    x0_hat = eps.float() - v_mf.float()
+                    loss_mf = weighted_mse(x0_hat, x0_t, robot)
+                    if args.energy_weight > 0:
+                        y = fin.to(teacher.device, non_blocking=True)
+                        loss_e = energy_distance(x0_hat[:, :, :8, :robot], y[:, :, :8, :robot].float(),
+                                                 pair=pick).mean()
                 else:
                     x_sel, t_sel, v_t = cached_targets(cache, [m["n"] for m in metas], args.samples, args.points,
                                                        teacher.device)
-                v_s = d.model.velocity(kv, valid, pos0, x_sel, t_sel, bias=d.exp_bias)
-                loss_v = weighted_mse(v_s, v_t, robot)
+                    v_s = d.model.velocity(kv, valid, pos0, x_sel, t_sel, bias=d.exp_bias)
+                    loss_v = weighted_mse(v_s, v_t, robot)
             else:  # endpoint: K Euler passes from the teacher's noises onto its 10-step samples from them
                 if args.targets == "online":  # fresh noises; the energy term sees all --teacher-samples of them
                     x, fin = online_endpoints(d, tf, b, args.teacher_samples)
@@ -898,7 +1066,8 @@ def main() -> None:
                     loss_kv = torch.stack(terms).mean()
                 if args.tok_weight > 0:  # merged: against the teacher's 2x2 means (the same 128 cells)
                     loss_tok = nmse(tok, tok_ref, torch.ones(tok.shape[:2], dtype=torch.bool, device=tok.device))
-            loss = loss_v + args.kv_weight * loss_kv + args.tok_weight * loss_tok + args.energy_weight * loss_e
+            loss = (loss_v + args.meanflow_weight * loss_mf + args.kv_weight * loss_kv
+                    + args.tok_weight * loss_tok + args.energy_weight * loss_e)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             gn = torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -909,8 +1078,8 @@ def main() -> None:
             step += 1
             seen += b
             if step % 50 == 0 or step <= 2:
-                emit({"event": "train", "step": step, "loss_v": float(loss_v.detach()), "loss_e": float(loss_e.detach()),
-                      "loss_kv": float(loss_kv.detach()),
+                emit({"event": "train", "step": step, "loss_v": float(loss_v.detach()), "loss_mf": float(loss_mf.detach()),
+                      "loss_e": float(loss_e.detach()), "loss_kv": float(loss_kv.detach()),
                       "loss_tok": float(loss_tok.detach()), "grad_norm": float(gn), "lr": sched.get_last_lr()[0],
                       "frames_per_s": round(seen / (time.time() - t_run), 2)})
             over = args.max_minutes and time.time() - t_start > 60 * args.max_minutes
@@ -938,8 +1107,9 @@ def main() -> None:
                                    "skip": args.skip, "kv_only": args.kv_only,
                                    "merge_vit": args.merge_vit, "prop": args.prop, "objective": args.objective,
                                    "passes": args.passes if args.objective == "endpoint" else None,
-                                   "energy_weight": args.energy_weight, "mode": args.mode, "ema": args.ema,
-                                   "weights": args.weights,
+                                   "energy_weight": args.energy_weight, "meanflow_weight": args.meanflow_weight,
+                                   "mode": args.mode, "ema": args.ema,
+                                   "weights": args.weights, "arch_preset": args.arch_preset,
                                    "levers": ",".join(lev)})  # the LossyConfig it was trained for
         emit({"event": "export", "dir": args.export})
 

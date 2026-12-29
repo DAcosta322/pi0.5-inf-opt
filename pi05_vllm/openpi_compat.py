@@ -1,13 +1,12 @@
-"""Dependency-free ports of the openpi pieces the server-side pipeline needs.
+"""Dependency-free ports of OpenPI preprocessing and observation schemas (NumPy + PIL only).
 
-Everything here mirrors openpi (github.com/Physical-Intelligence/openpi) exactly,
-so the vLLM path sees bit-identical inputs to the reference policy:
-
-* prompt format + state discretization  <- src/openpi/models/tokenizer.py (PaligemmaTokenizer, pi05 branch)
-* quantile (un)normalization            <- src/openpi/transforms.py (Normalize/Unnormalize, use_quantiles=True)
-* resize_with_pad (PIL)                 <- packages/openpi-client/src/openpi_client/image_tools.py
-* uint8 -> [-1, 1]                      <- src/openpi/models/model.py (Observation.from_dict)
-* DROID input/output mapping            <- src/openpi/policies/droid_policy.py
+Mirrors `github.com/Physical-Intelligence/openpi` bit-for-bit so both the standalone `EdgeEngine` and vLLM
+reference paths receive identical model inputs:
+  - Prompt formatting & 256-bin state discretization  <- `openpi/models/tokenizer.py` (`PaligemmaTokenizer`, pi05)
+  - Fast cached prompt composition (`Pi05PromptTokens`) <- self-verified against SentencePiece at init (~2 us/call)
+  - Quantile normalization / unnormalization          <- `openpi/transforms.py` (`use_quantiles=True`)
+  - Aspect-preserving PIL `resize_with_pad`           <- `openpi_client/image_tools.py`
+  - Observation schemas (`DroidObservation`, `LiberoObservation`) with strict shape/dtype/finiteness validation
 """
 
 from __future__ import annotations
@@ -199,27 +198,45 @@ def resize_with_pad(images: np.ndarray, height: int = IMAGE_SIZE, width: int = I
     return resized.reshape(*original_shape[:-3], *resized.shape[-3:])
 
 
+def _validate_and_normalize_image(image) -> np.ndarray:
+    """Validate image rank, dtype, finiteness, and channel layout -> HWC uint8 (3 or 4 channels, or 2D -> 3ch)."""
+    arr = np.asarray(image)
+    if arr.ndim not in (2, 3):
+        raise ValueError(f"observation image must be 2D or 3D, got shape {arr.shape}")
+    if 0 in arr.shape:
+        raise ValueError(f"observation image has empty dimension: shape {arr.shape}")
+    if np.issubdtype(arr.dtype, np.floating):
+        if not np.isfinite(arr).all():
+            raise ValueError("non-finite values in observation image")
+        # Clip highlights >1.0 / <0.0 instead of modulo-256 wraparound; bit-identical to (255 * arr) on [0, 1].
+        arr = np.clip(255 * arr, 0, 255).astype(np.uint8)
+    elif arr.dtype != np.uint8:
+        raise ValueError(f"expected uint8 or floating image, got {arr.dtype}")
+    if arr.ndim == 3 and arr.shape[0] == 3 and arr.shape[-1] != 3:
+        arr = np.transpose(arr, (1, 2, 0))
+    if arr.ndim == 2:
+        arr = np.repeat(arr[..., None], 3, axis=-1)
+    elif arr.shape[-1] == 1:
+        arr = np.repeat(arr, 3, axis=-1)
+    elif arr.shape[-1] not in (3, 4):
+        raise ValueError(f"observation image must have 1, 3, or 4 channels, got shape {arr.shape}")
+    return arr
+
+
 def to_uint8_hwc(image) -> np.ndarray:
-    """droid_policy._parse_image: float [0,1] -> uint8, CHW -> HWC."""
-    image = np.asarray(image)
-    if np.issubdtype(image.dtype, np.floating):
-        image = (255 * image).astype(np.uint8)
-    if image.ndim == 3 and image.shape[0] == 3 and image.shape[-1] != 3:
-        image = np.transpose(image, (1, 2, 0))
-    return image
+    """droid_policy._parse_image: float [0,1] -> uint8 (clipped), CHW -> HWC, validated."""
+    return _validate_and_normalize_image(image)
 
 
 def image_to_uint8(image, size: int = IMAGE_SIZE) -> np.ndarray:
     """The server-side image path for one image (PIL or HWC/CHW uint8/float array) -> [size, size, 3] uint8.
     Returns the input itself when it is already a contiguous size x size x 3 uint8 array (the openpi client's case)."""
-    arr = np.asarray(image)
-    if np.issubdtype(arr.dtype, np.floating):  # droid_policy._parse_image
-        arr = (255 * arr).astype(np.uint8)
-    if arr.ndim == 3 and arr.shape[0] == 3 and arr.shape[-1] != 3:
-        arr = np.transpose(arr, (1, 2, 0))
-    if arr.ndim == 2:
-        arr = np.repeat(arr[..., None], 3, axis=-1)
-    return resize_with_pad(np.ascontiguousarray(arr[..., :3]), size, size)
+    arr = _validate_and_normalize_image(image)
+    if arr.shape[-1] == 4:
+        arr = arr[..., :3]
+    if arr.shape == (size, size, 3) and arr.flags.c_contiguous:
+        return arr
+    return resize_with_pad(np.ascontiguousarray(arr), size, size)
 
 
 def uint8_to_model_range(image_u8: np.ndarray) -> np.ndarray:
@@ -234,6 +251,23 @@ DROID_IMAGE_KEYS = ("observation/exterior_image_1_left", "observation/wrist_imag
 DROID_ACTION_DIM = 8
 
 
+def _require_key(obs: Mapping, key: str):
+    if key not in obs or obs[key] is None:
+        raise ValueError(f"missing required observation key: {key!r}")
+    return obs[key]
+
+
+def _validate_prompt(raw_prompt) -> str:
+    if isinstance(raw_prompt, bytes):
+        try:
+            return raw_prompt.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError(f"observation 'prompt' is not valid UTF-8: {e}") from e
+    if not isinstance(raw_prompt, str):
+        raise ValueError(f"observation 'prompt' must be str or bytes, got {type(raw_prompt).__name__}")
+    return raw_prompt
+
+
 @dataclasses.dataclass
 class DroidObservation:
     """One DROID observation in the openpi wire format (droid_policy.make_droid_example)."""
@@ -246,18 +280,27 @@ class DroidObservation:
 
     @classmethod
     def from_openpi_dict(cls, obs: Mapping) -> "DroidObservation":
-        gripper = np.asarray(obs["observation/gripper_position"], dtype=np.float64)
+        ext = to_uint8_hwc(_require_key(obs, "observation/exterior_image_1_left"))
+        wrist = to_uint8_hwc(_require_key(obs, "observation/wrist_image_left"))
+        joints = np.asarray(_require_key(obs, "observation/joint_position"), dtype=np.float64)
+        if joints.shape != (7,):
+            raise ValueError(f"observation/joint_position must have shape (7,), got {joints.shape}")
+        if not np.isfinite(joints).all():
+            raise ValueError("observation/joint_position contains non-finite values")
+        gripper = np.asarray(_require_key(obs, "observation/gripper_position"), dtype=np.float64)
         if gripper.ndim == 0:
             gripper = gripper[None]
-        prompt = obs.get("prompt", "")
-        if isinstance(prompt, bytes):
-            prompt = prompt.decode("utf-8")
+        if gripper.shape != (1,):
+            raise ValueError(f"observation/gripper_position must have shape (1,), got {gripper.shape}")
+        if not np.isfinite(gripper).all():
+            raise ValueError("observation/gripper_position contains non-finite values")
+        prompt = _validate_prompt(obs.get("prompt", ""))
         return cls(
-            exterior_image=to_uint8_hwc(obs["observation/exterior_image_1_left"]),
-            wrist_image=to_uint8_hwc(obs["observation/wrist_image_left"]),
-            joint_position=np.asarray(obs["observation/joint_position"], dtype=np.float64),
+            exterior_image=ext,
+            wrist_image=wrist,
+            joint_position=joints,
             gripper_position=gripper,
-            prompt=str(prompt),
+            prompt=prompt,
         )
 
     def state(self) -> np.ndarray:
@@ -289,15 +332,23 @@ class LiberoObservation:
 
     @classmethod
     def from_openpi_dict(cls, obs: Mapping) -> "LiberoObservation":
-        prompt = obs.get("prompt", "")
-        if isinstance(prompt, bytes):
-            prompt = prompt.decode("utf-8")
+        image = to_uint8_hwc(_require_key(obs, "observation/image"))
+        wrist = to_uint8_hwc(_require_key(obs, "observation/wrist_image"))
+        prompt = _validate_prompt(obs.get("prompt", ""))
         state = obs.get("observation/state")
+        if state is None:
+            state_vec = np.zeros(8, dtype=np.float64)
+        else:
+            state_vec = np.asarray(state, dtype=np.float64)
+            if state_vec.ndim != 1 or state_vec.shape != (8,):
+                raise ValueError(f"observation/state must have shape (8,), got {state_vec.shape}")
+            if not np.isfinite(state_vec).all():
+                raise ValueError("observation/state contains non-finite values")
         return cls(
-            image=to_uint8_hwc(obs["observation/image"]),
-            wrist_image=to_uint8_hwc(obs["observation/wrist_image"]),
-            state_vec=np.zeros(8) if state is None else np.asarray(state, dtype=np.float64).reshape(-1),
-            prompt=str(prompt),
+            image=image,
+            wrist_image=wrist,
+            state_vec=state_vec,
+            prompt=prompt,
         )
 
     def state(self) -> np.ndarray:

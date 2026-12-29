@@ -1,82 +1,44 @@
-"""One frozen description of every output-changing lever, so each gate result names an exact artifact.
+"""Immutable specification of every output-changing inference lever (`LossyConfig`).
 
-  LossyConfig()                                   lossless (the vLLM path's outputs)
-  LossyConfig.parse("schedule=euler5,patches=letterbox,tokens=random:64")
+Each `LossyConfig` produces a canonical string (`label()`) and deterministic 12-character SHA-256 prefix (`digest()`)
+so benchmarks, quantization artifacts, and quality-gate verdicts name an exact configuration:
 
-Levers (Phases 3 and 4 of the plan; depth arrives in Phase 6):
-  schedule  flow step grid: "euler<N>" or a fitted grid name (pi05_vllm/sampler.py).
-  noise     initial-noise scale G (default 1): the flow starts from G x the drawn noise. A wider start offsets the sample
-            spread few steps lose (bench/sampler_study.py euler:N:gG / warp:N:S:gG); 1 leaves the digest unchanged.
-  patches   SigLIP input patches per camera:
-              all        256 patches (lossless);
-              letterbox  drop the patch rows that are pure padding for 16:9 cameras resized with padding to 224x224
-                         (rows 0-2 and 13-15: 160 of 256 patches kept). The fast lane checks the dropped pixels are
-                         zero on every call and falls back to all patches when they are not.
-              stride:K   letterbox, then K of the 160 content patches per camera on a static near-uniform sub-grid;
-              contrast:K letterbox, then the K content patches per camera with the largest luma standard deviation
-                         (scored on the current frame's pixels on the GPU, kept in raster order).
-                         Selected patches keep their position embeddings; token selection after SigLIP then works on
-                         the kept patches (tokens=stride:N and pool2 need the full grid and are refused).
-  tokens    image tokens entering the prefix, after SigLIP:
-              all        every encoded patch;
-              camera0    the exterior camera only (an anchor: "no wrist camera");
-              random:N   N tokens drawn uniformly per call, kept in their original order (an anchor);
-              stride:N[:S], pool2, coverage:N[:S]   selectors with per-camera quotas (exterior share S percent,
-                         default 50), see pi05_vllm/token_select.py;
-              learned    a token compressor with a cell layout (compress=<name>; patches=all): one token per cell,
-                         at the cell's top-left patch position.
-  Kept tokens keep their original RoPE positions (camera c, patch p -> 256 c + p; text from 512), so the prefix's
-  K/V slots are dense while positions match the full model.
-  weights   bf16 (the checkpoint), or the name of a quantisation artifact in results/quant/ (pi05_vllm/quant_apply.py:
-            exact folds/rotation, fake-quantised MLP weights, optional activation fake quantisation). A lane swaps
-            its weights into the shared model before every call that needs them.
-  kernels   fake: the artifact's quantised MLPs run as bf16 GEMMs on dequantised weights (the R1 screen);
-            vllm | quack | cublas: the prefix and SigLIP MLPs run on real low-bit kernels from that provider with the
-            same codes (pi05_vllm/ops/quant_linear.py), so only accumulation order and rounding ties differ;
-            best: 8-bit, the faster of vllm and cublas per layer;
-            group: best, except that SigLIP's fc2 input is quantised by fc1's epilogue with one scale per token and
-            128 channels instead of per token (ops/vit_kernels.py, kernels=group; needs PI05_VIT_TRITON=1).
-  depth     full: all 18 prefix layers; skip:N: the N layers before the (already K/V-only) last layer only project
-            their K/V, all from the residual stream the last full layer leaves; the expert still reads K/V from every
-            layer. Papers #93 and #79 report collapse beyond about 3 skipped layers. kv:A.B.C (2026-12-16): exactly
-            these layers, anywhere before the last one, only project K/V; the residual stream passes them unchanged
-            (skip:1 is kv:16). For adapters trained under it (train_distill.py --kv-only); not with freeze.
-  head      none, or a trained sampler head (pi05_vllm/addons.py, results/train/<name>/head.pt): its K-pass grid and
-            initial-noise scale replace schedule and noise (which must stay at their defaults), and the head maps the
-            last pass's hidden state, the sample and the noise to the output.
-  compress  none, or a trained token compressor (results/train/<name>/compressor.pt): one that refines tokens=pool2's
-            2x2 means (its patch rows must match patches), or one with a cell layout (tokens=learned). It runs with
-            bf16 parameters (trained in fp32).
-  head_dtype fp32 (default: the head runs as trained) or bf16 (its parameters cast to bf16 in the fast lane).
-  freeze    none, or img:L: from prefix layer L on, the image rows only project K/V, from the residual stream layer
-            L-1 left them; the text and state rows run every layer in full, and the expert still reads every row's
-            K/V at every layer. Layers from L on then cost what the text rows cost (CPU probe on dev frames: img:15
-            moves actions a tenth as much as depth=skip:2; freezing from layer 12 or earlier is far worse).
-  merge     none, or vit:K (with tokens=pool2): SigLIP's residual stream is averaged over 2x2 patches before
-            SigLIP layer K, so layers K.. run on 64 tokens per camera and pool2's 128 tokens leave SigLIP
-            directly (same layout and positions as pool2). K = 0 averages the patch and position embeddings.
-            Meant for models trained with it (pi05_train/train_distill.py --merge-vit K); untrained, K >= 6 moves
-            actions about as much as pool2 alone (CPU probe), earlier K far more.
-  prop      none, prefix, expert or both (with tokens=pool2): proportional attention for the pooled image tokens, as
-            in ToMe: each stands for 4 patches, so +log 4 on its attention logits gives it their attention mass, in
-            Gemma's self-attention (prefix), in the expert's attention to the prefix (expert) or in both. The
-            prefix then runs on the Triton attention kernel (FA2 has no per-key bias). Untrained, both halves
-            pool2's change to the actions (CPU probe); pi05_train/train_distill.py --prop trains with it.
-  vitdrop   none, or A:B: SigLIP layers A..B-1 do not run (3 <= A < B <= 26, at most 12 layers; patches=all, no
-            merge). SigLIP costs about 90 us per layer whatever its rows (REPORT.md, round 3); untrained, layers 15-20
-            are the least harmful to remove (REPORT.md, "Layer removal"). pi05_train/train_distill.py --vit-drop trains
-            with it.
-  vitpar    none, or A:K: SigLIP layers A..26 run in groups of K side by side (3 <= A, K = 2 or 3; patches=all, no merge,
-            no vitdrop): every layer of a group reads the group's input, and the group adds the sum of the layers' updates.
-            Layers before A, and the groups among themselves, run in order, so 3:2 makes 27 steps 15. All weights stay
-            (vitdrop removes them). Untrained it moves actions far less than dropping as few as 6 layers, but more than
-            depth=skip:2 (CPU probe, 2026-12-16, REPORT.md "Side-by-side SigLIP layers").
-            pi05_train/train_distill.py --vit-par trains with it.
-  noisekeep none, or D (with noise=G): action dimension D keeps the drawn noise unscaled, the others start from G x
-            it. For a near-binary dimension such as DROID's gripper command (D = 7; LIBERO's is 6) a smaller start
-            shifts which mode a few-pass sample lands in instead of narrowing it (a1_k1 on R1's dev frames,
-            2026-12-16: the gripper's mean shift grew steadily from noise 1 to 0.90 while the joints' barely moved).
-  head and compress add their file's hash to the digest (compress also its runtime dtype, head a bf16 runtime).
+    LossyConfig()                                                          # lossless 10-step Euler bf16 baseline
+    LossyConfig.parse("weights=q1v_a14_s2,kernels=best,depth=skip:2,head=a17_h,head_dtype=bf16")
+
+Production levers (supported by both standalone `EdgeEngine` and `Pi05FastPath`):
+  weights     "bf16" (unquantized checkpoint) or a quantization artifact name in `results/quant/`
+              (see `pi05_vllm/quant_apply.py`).
+  kernels     Execution backend for quantized MLPs:
+                fake             bf16 GEMMs on dequantized codes (quality-gate reference)
+                triton | cublas | vllm | quack | w4a16 | best | group
+                                 hardware low-bit kernels operating on the artifact's exact stored codes.
+  depth       Prefix depth reduction:
+                full             all 18 Gemma prefix layers run in full
+                skip:N           the N layers before the (always K/V-only) final layer project K/V only
+                kv:A.B.C         explicit list of Gemma layers projecting K/V only (residual stream passes through).
+  schedule    Flow-matching step grid: `"euler<N>"` or a fitted schedule name (`pi05_vllm/sampler.py`).
+  head        `"none"` or a trained `SamplerHead` name (`results/train/<name>/head.pt`, `pi05_vllm/addons.py`),
+              which provides its own K-pass schedule and initial-noise scale.
+  head_dtype  Runtime parameter dtype of `SamplerHead`: `"fp32"` (default) or `"bf16"`.
+  noise       Initial Gaussian noise multiplier `G` (default `"1"`) to counter spread narrowing on few-step grids.
+  noisekeep   `"none"` or an action dimension index `D` kept at unscaled noise `1.0` when `noise != "1"`
+              (e.g., `7` for DROID's near-binary gripper).
+
+Experimental / FastPath-only levers (research ablations; see `docs/ARCHITECTURE.md` and `docs/EXPERIMENTS.md`):
+  patches     SigLIP patch selection per camera: `"all"`, `"letterbox"`, `"stride:K"`, or `"contrast:K"`.
+  tokens      Post-SigLIP image-token pruning: `"all"`, `"camera0"`, `"random:N"`, `"stride:N[:S]"`, `"pool2"`,
+              `"asym192"` (exterior 2x2 -> 64 + wrist 1x2 -> 128), `"coverage:N[:S]"`, or `"learned"` (with
+              `compress=<name>`). Kept tokens retain original RoPE positions.
+  compress    `"none"` or a trained `TokenCompressor` (`results/train/<name>/compressor.pt`).
+  freeze      `"none"` or `"img:L"` (image tokens become K/V-only from Gemma layer `L` onward).
+  merge       `"none"` or `"vit:K"` (spatial mean pooling inside SigLIP before layer `K`, paired with
+              `tokens=pool2` or `tokens=asym192`).
+  prop        `"none"`, `"prefix"`, `"expert"`, or `"both"` (proportional attention key bias for `pool2` / `asym192`).
+  vitdrop     `"none"` or `"A:B"` (skip SigLIP encoder layers `A..B-1`).
+  vitpar      `"none"` or `"A:K"` (run SigLIP layers `A..26` in parallel groups of `K=2` or `3`).
+
+Note: `head` and `compress` incorporate their checkpoint file hashes (and non-default runtime dtype) into `digest()`.
 """
 
 from __future__ import annotations
@@ -89,11 +51,12 @@ import re
 PATCH_MODES = ("all", "letterbox")
 KERNELS = ("fake", "vllm", "quack", "cublas", "best", "group", "triton", "w4a16")
 PATCH_SELECTOR = re.compile(r"(stride|contrast):(\d+)")
-SELECTOR = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2")  # token_select.SPEC (no torch import here)
+SELECTOR = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2|asym192")  # token_select.SPEC (no torch import here)
 LETTERBOX_ROWS = (3, 13)  # patch rows kept for 180x320 frames resized with padding to 224x224 (content: rows 49-174)
 
 
-PROP_BIAS = 1.3828125  # lever prop: log 4 rounded to bf16, the bias a bf16 attention mask adds in the reference model
+PROP_BIAS = 1.3828125    # lever prop: log 4 rounded to bf16 (2x2 pooled cells)
+PROP_BIAS_2 = 0.69140625  # lever prop: log 2 rounded to bf16 (1x2 horizontal-pair cells in asym192)
 
 
 def vit_layer_groups(n_layers: int, par: tuple[int, int] | None) -> list[list[int]]:
@@ -128,12 +91,16 @@ class LossyConfig:
     def __post_init__(self):
         if self.patches not in PATCH_MODES and not PATCH_SELECTOR.fullmatch(self.patches):
             raise ValueError(f"patches must be all | letterbox | stride:K | contrast:K, got {self.patches!r}")
-        if PATCH_SELECTOR.fullmatch(self.patches) and (self.tokens == "pool2" or self.tokens.startswith("stride:")):
+        if PATCH_SELECTOR.fullmatch(self.patches) and (
+            self.tokens in ("pool2", "asym192") or self.tokens.startswith("stride:")
+        ):
             raise ValueError(f"tokens={self.tokens} needs the full patch grid, not patches={self.patches}")
         if not (self.tokens in ("all", "camera0", "learned") or re.fullmatch(r"random:\d+", self.tokens)
                 or SELECTOR.fullmatch(self.tokens)):
-            raise ValueError(f"tokens must be all | camera0 | random:N | stride:N[:S] | pool2 | coverage:N[:S] | "
-                             f"learned, got {self.tokens!r}")
+            raise ValueError(f"tokens must be all | camera0 | random:N | stride:N[:S] | pool2 | asym192 | "
+                             f"coverage:N[:S] | learned, got {self.tokens!r}")
+        if self.tokens == "asym192" and (self.patches != "all" or self.compress != "none"):
+            raise ValueError("tokens=asym192 needs patches=all and compress=none")
         if not re.fullmatch(r"[a-z0-9_]+", self.weights):
             raise ValueError(f"weights must be bf16 or an artifact name ([a-z0-9_]+), got {self.weights!r}")
         if self.kernels not in KERNELS:
@@ -170,13 +137,13 @@ class LossyConfig:
         if self.merge != "none":
             if not (re.fullmatch(r"vit:(\d+)", self.merge) and int(self.merge.split(":")[1]) <= 26):
                 raise ValueError(f"merge must be none | vit:K (0 <= K <= 26), got {self.merge!r}")
-            if self.tokens != "pool2" or self.patches != "all" or self.compress != "none":
-                raise ValueError("merge=vit:K needs tokens=pool2, patches=all and compress=none")
+            if self.tokens not in ("pool2", "asym192") or self.patches != "all" or self.compress != "none":
+                raise ValueError("merge=vit:K needs tokens=pool2|asym192, patches=all and compress=none")
         if self.prop != "none":
             if self.prop not in ("prefix", "expert", "both"):
                 raise ValueError(f"prop must be none | prefix | expert | both, got {self.prop!r}")
-            if self.tokens != "pool2" or self.compress != "none":
-                raise ValueError("prop=... needs tokens=pool2 and compress=none")
+            if self.tokens not in ("pool2", "asym192") or self.compress != "none":
+                raise ValueError("prop=... needs tokens=pool2|asym192 and compress=none")
             if self.prop != "prefix" and self.schedule.startswith(("par", "picard")):
                 raise ValueError("prop=expert|both does not run with parallel-in-time schedules")
         if self.vitdrop != "none":
@@ -340,6 +307,13 @@ class LossyConfig:
             return patches_per_camera
         if self.tokens == "pool2":
             return (patches_per_camera // grid // 2) * (grid // 2) * num_cameras
+        if self.tokens == "asym192":
+            if num_cameras != 2 or patches_per_camera != grid * grid or grid % 2:
+                raise ValueError(
+                    f"tokens=asym192 needs 2 cameras on an even square grid, "
+                    f"got num_cameras={num_cameras}, patches_per_camera={patches_per_camera}, grid={grid}"
+                )
+            return (grid // 2) * (grid // 2) + grid * (grid // 2)
         if self.tokens == "learned":
             from pi05_vllm.addons import compressor_tokens
 

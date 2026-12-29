@@ -95,12 +95,17 @@ class W4Config(NamedTuple):
 TUNED_W4: dict[tuple[int, int], W4Config] = {
     (32768, 2048): W4Config(64, 128, 64, 1, 4, 3),
     (2048, 16384): W4Config(64, 64, 128, 4, 4, 3),
+    (16384, 2048): W4Config(64, 128, 64, 1, 4, 3),
+    (2048, 8192): W4Config(64, 64, 128, 4, 4, 3),
     (4352, 1152): W4Config(64, 128, 64, 1, 4, 3),
     (1152, 4352): W4Config(64, 64, 64, 2, 4, 3),
 }
+TUNED_W4_SMALL: dict[tuple[int, int], W4Config] = {}
 TUNED_W4A16: dict[tuple[int, int], W4Config] = {
     (32768, 2048): W4Config(64, 128, 64, 1, 4, 3),
     (2048, 16384): W4Config(64, 64, 64, 4, 4, 3),
+    (16384, 2048): W4Config(64, 128, 64, 1, 4, 3),
+    (2048, 8192): W4Config(64, 64, 64, 4, 4, 3),
     (4352, 1152): W4Config(64, 128, 64, 1, 4, 3),
     (1152, 4352): W4Config(64, 64, 64, 2, 4, 3),
     (3456, 1152): W4Config(64, 128, 64, 1, 4, 3),
@@ -119,7 +124,7 @@ def w4_configs(n: int, k: int, m: int = 576, *, w4a16: bool = False) -> list[W4C
             continue
         ctas = triton.cdiv(m, bm) * triton.cdiv(n, bn) * sp
         smem = (bm * (2 if w4a16 else 1) + bn * 0.5) * bk * ns
-        if not 32 <= ctas <= 2048 or smem > 96 * 1024 or bm * bn // (nw * 32) > 256:
+        if not 16 <= ctas <= 2048 or smem > 96 * 1024 or bm * bn // (nw * 32) > 256:
             continue
         out.append(W4Config(bm, bn, bk, sp, nw, ns))
     return out
@@ -205,8 +210,9 @@ def _split_sum_kernel(
     BLOCK: tl.constexpr, SPLIT: tl.constexpr,
     SCALE: tl.constexpr = True, HAS_BIAS: tl.constexpr = False,
     ACT: tl.constexpr = 0, HAS_RES: tl.constexpr = False,
+    A_ONLY_SCALE: tl.constexpr = False,
 ):
-    """bf16 c[m, n] = epilogue([a_scale[m] * w_scale[n] *] sum_s p[s, m, n]), one program per BLOCK columns."""
+    """bf16 c[m, n] = epilogue([a_scale[m] * [w_scale[n] *]] sum_s p[s, m, n]), one program per BLOCK columns."""
     row = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     mask = offs < N
@@ -214,8 +220,11 @@ def _split_sum_kernel(
     for s in tl.static_range(1, SPLIT):
         acc += tl.load(p_ptr + (s * M + row) * N + offs, mask=mask, other=0.0)
     if SCALE:
-        w_s = tl.load(ws_ptr + offs, mask=mask, other=0.0)
-        acc = tl.load(as_ptr + row) * (w_s * acc)
+        if A_ONLY_SCALE:
+            acc = tl.load(as_ptr + row) * acc
+        else:
+            w_s = tl.load(ws_ptr + offs, mask=mask, other=0.0)
+            acc = tl.load(as_ptr + row) * (w_s * acc)
     if HAS_BIAS:
         acc += tl.load(bias_ptr + offs, mask=mask, other=0.0).to(tl.float32)
     y = acc.to(c_ptr.dtype.element_ty)
@@ -288,10 +297,22 @@ def lin4_gemm(
 ) -> torch.Tensor:
     """a [M, K] E4M3 codes with fp32 scales [M]; words int32 [N, K / 8], base uint8 [N, K / 16], w_scale fp32 [N]
     -> bf16 [M, N], with optional fused bias, tanh-GELU, and residual epilogues."""
-    n, k = words.shape[0], a.shape[1]
+    m, k = a.shape
+    n = words.shape[0]
     assert words.shape == (n, k // 8) and base.shape == (n, k // 16)
-    return _gemm(a, a_scale, words, base, w_scale, cfg or TUNED_W4.get((n, k), DEFAULT_W4),
-                 bias=bias, gelu=gelu, residual=residual, out=out)
+    if cfg is None:
+        c = TUNED_W4_SMALL.get((n, k)) if m <= 256 else None
+        if c is None:
+            c = TUNED_W4.get((n, k), DEFAULT_W4)
+            # Small-M merged-token grids (M <= 256) need split-K on wide-K GEMMs to keep 142-188 SM GPUs saturated.
+            if m <= 256 and c.split == 1:
+                if k >= 8192 and k % (c.block_k * 4) == 0:
+                    c = c._replace(split=4)
+                elif k >= 4096 and k % (64 * 2) == 0:
+                    c = c._replace(block_k=64, split=2)
+    else:
+        c = cfg
+    return _gemm(a, a_scale, words, base, w_scale, c, bias=bias, gelu=gelu, residual=residual, out=out)
 
 
 def fp8_gemm(

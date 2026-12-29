@@ -91,7 +91,7 @@ def sweep() -> dict:
             rec[f"g{g}"] = {"best_us": rows[0][0], "cfg": rows[0][1], "top": rows[:5], "failed": failed}
         out[f"{n},{k},{int(fp8)}"] = {"op": name, **rec}
         print(name, json.dumps(rec), flush=True)
-        del w, bias, ws
+        w = bias = ws = None
         torch.cuda.empty_cache()
     return out
 
@@ -148,7 +148,8 @@ def main() -> None:
                 ms = round(graph_us(lambda: hs.copy_(lane._embed(tb)), 50) / 1e3, 4)
         out["lanes"][spec] = {"tokens_rel_l2_vs_vllm_modules": errs, "vision_ms": ms}
         print(spec, out["lanes"][spec], flush=True)
-        del lane, policy
+        lane = None
+        del policy
     pathlib.Path(args.out).write_text(json.dumps(out, indent=1))
 
 

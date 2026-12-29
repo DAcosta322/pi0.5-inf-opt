@@ -42,7 +42,8 @@ def resident(rows: int) -> dict:
                                ("cublas", lambda i: ql.CublasFp8Op.gemm_q(ops[i], xq, xs[:, None]), len(ops)),
                                ("lin4", lambda i: lin4_gemm(xq, xs, *lin[i]), len(lin))):
                 out[f"{name}/{arm}/{where}"] = round(graph_time_us(fn, m, iters=20 if m > 1 else 200), 2)
-            del ops, lin
+            ops = []
+            lin = []
             torch.cuda.empty_cache()
     return out
 

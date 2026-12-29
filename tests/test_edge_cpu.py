@@ -353,6 +353,7 @@ def test_report_protects_handwritten_markdown():
     assert out.returncode != 0 and "refusing to overwrite" in (out.stderr + out.stdout)
 
 
+@pytest.mark.skipif(importlib.util.find_spec("vllm") is None, reason="vllm not installed")
 def test_io_processor_isolation_and_bounds():
     """Verify Pi05DroidIOProcessor isolates _pending_extra across async tasks and bounds _observations."""
     import collections

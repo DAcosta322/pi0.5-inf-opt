@@ -4,13 +4,16 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+dist_ci/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.hypothesis/
 .coverage
 coverage.xml
 htmlcov/
 .ipynb_checkpoints/
+*.tmp.json
 
 # Local environments and caches
 .venv/
@@ -52,6 +55,43 @@ venv/
 !/results/j1_eval/
 /results/j1_eval/*
 !/results/j1_eval/*.json
+!/results/fast2x/
+/results/fast2x/*
+!/results/fast2x/SCORECARD.md
+!/results/fast2x/SCORECARD.json
+!/results/fast2x/ledger.json
+!/results/fast2x/ni_clean_1000.json
+!/results/fast2x/ni_perturbed_480.json
+!/results/fast2x/preflight_ok.json
+!/results/fast2x/roofline_fast2x.json
+!/results/fast2x/calib_*.json
+!/results/fast2x/edge_bench_*.json
+!/results/fast2x/droid_bench_*.json
+!/results/fast2x/r1_test9_droid/
+/results/fast2x/r1_test9_droid/*
+!/results/fast2x/r1_test9_droid/scored/
+/results/fast2x/r1_test9_droid/scored/*
+!/results/fast2x/r1_test9_droid/scored/table.json
+!/results/fast3x/
+/results/fast3x/*
+!/results/fast3x/SCORECARD.md
+!/results/fast3x/SCORECARD.json
+!/results/fast3x/ledger.json
+!/results/fast3x/selected_head.json
+!/results/fast3x/ni_clean_1000.json
+!/results/fast3x/ni_perturbed_480.json
+!/results/fast3x/smoke_orin.json
+!/results/fast3x/smoke_asym_p1.json
+!/results/fast3x/preflight_ok.json
+!/results/fast3x/roofline_fast3x.json
+!/results/fast3x/calib_*.json
+!/results/fast3x/edge_bench_*.json
+!/results/fast3x/droid_bench_*.json
+!/results/fast3x/r1_test9_droid/
+/results/fast3x/r1_test9_droid/*
+!/results/fast3x/r1_test9_droid/scored/
+/results/fast3x/r1_test9_droid/scored/*
+!/results/fast3x/r1_test9_droid/scored/table.json
 
 # Machine-specific LIBERO config (absolute paths), written by scripts/setup_envs.sh libero
 /envs/libero/config/

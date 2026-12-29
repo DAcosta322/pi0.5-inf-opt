@@ -11,7 +11,10 @@ the samples' standard deviation, at every row and dimension (R1's shift-bound li
 Also printed, descriptive only (2026-12-19, after job verify2's 0.024): the effect in R1's own units, the per-frame mean over samples and
 the first 8 rows of the difference over the pooled within-frame sd per dimension (dist_gate's mean shift): its largest value on any frame
 (r1_frame_shift_max) and the largest over dimensions of its mean over the frames (r1_shift_mean)."""
-import argparse, json, sys
+import argparse
+import json
+import sys
+
 import numpy as np
 
 p = argparse.ArgumentParser()

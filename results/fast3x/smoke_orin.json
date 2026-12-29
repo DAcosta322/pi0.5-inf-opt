@@ -1,0 +1,15 @@
+{
+  "head": "libero_fast3x_h_orin",
+  "spec": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_orin,head_dtype=bf16",
+  "tag": "orin",
+  "clean": 0.9,
+  "clean_n": 10,
+  "task8": 0.7,
+  "task8_n": 20,
+  "crop": 0.95,
+  "crop_n": 20,
+  "blur": 0.9,
+  "blur_n": 20,
+  "errors": 0,
+  "pass": true
+}

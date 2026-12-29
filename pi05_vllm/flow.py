@@ -1,4 +1,4 @@
-"""Flow-matching schedule and time embedding of openpi pi0.5 (numpy/torch only, no vLLM import)."""
+"""Flow-matching timestep schedule and sinusoidal time embeddings matching OpenPI π0.5 (zero vLLM dependency)."""
 
 from __future__ import annotations
 

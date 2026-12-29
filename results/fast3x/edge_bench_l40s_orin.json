@@ -1,0 +1,91 @@
+{
+  "device": {
+    "name": "NVIDIA L40S",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 142,
+    "vram_mb": 45508.6
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/libero_fast3x",
+    "action_horizon": 10,
+    "action_dim": 7,
+    "lossy": "tokens=asym192,weights=q4i8_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_orin,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "8c33a156d992",
+    "arch_profile": {
+      "name": "sm89_l40s",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l40s.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1456.9,
+    "quant_summary": {
+      "weights": "q4i8_libero_fast3x",
+      "formats": {
+        "int4_g128": 64,
+        "int8_channel": 54
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 10.08,
+  "peak_allocated_mb": 1647.6,
+  "cpu_util_pct_back_to_back": 28.8,
+  "stages_ms": {
+    "vision_embed": 1.122,
+    "prefix": 1.085,
+    "denoise": 0.574,
+    "total": 2.761
+  },
+  "wall_ms": {
+    "n": 300,
+    "mean": 3.467,
+    "p50": 3.443,
+    "p90": 3.679,
+    "p99": 3.835,
+    "p999": 3.949,
+    "max": 3.981
+  },
+  "gpu_ms": {
+    "n": 300,
+    "mean": 2.926,
+    "p50": 2.933,
+    "p90": 2.96,
+    "p99": 3.007,
+    "p999": 3.044,
+    "max": 3.051
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 150,
+    "mean": 3.754,
+    "p50": 3.746,
+    "p90": 3.984,
+    "p99": 4.171,
+    "p999": 5.746,
+    "max": 6.015
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 4.4,
+  "vllm_imported": false
+}

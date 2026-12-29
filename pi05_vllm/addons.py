@@ -223,6 +223,8 @@ def load_head(name, device="cpu"):
     head.load_state_dict(ck["head"])
     head.requires_grad_(False)
     g = ck["grid"]
+    if "noise_scale_vec" in g and g["noise_scale_vec"] is not None:
+        head.noise_scale_vec = torch.tensor(g["noise_scale_vec"], dtype=torch.float32, device=device)
     label = f"head_{name}" if isinstance(name, str) and NAME.fullmatch(name) else "head"
     return head, grid(g["times"], name=label), float(g["noise_scale"])
 

@@ -218,3 +218,81 @@ def augment_images(imgs: torch.Tensor, p: float, exterior: int = 0) -> torch.Ten
     out = imgs.clone()
     out[idx] = x.mul(255.0).round().clamp(0, 255).to(torch.uint8).permute(0, 1, 3, 4, 2)
     return out
+
+
+def augment_images_multicam(imgs: torch.Tensor, p: float) -> torch.Tensor:
+    """Per-camera content-box spatial + focus + photometric augmentation on uint8 [B, C, H, W, 3].
+
+    Unlike `augment_images` (which only crops camera 0 to 95%), this independently augments EVERY camera
+    (both exterior and wrist) inside the active non-letterbox content rows `[r0:r1)` (0..224 on LIBERO,
+    49..175 on letterboxed DROID), preserving any black letterbox borders as exact zeros:
+      - In-bounds random crop/zoom (p_crop=0.85, scale ~ U(0.84, 1.00), valid in-bounds shift)
+      - Separable 5x5 Gaussian focus blur (p_blur=0.35, sigma ~ U(0.8, 1.5))
+      - Per-camera brightness/contrast/saturation jitter + additive Gaussian sensor noise (p_noise=0.35)
+    """
+    import torch.nn.functional as F
+
+    b, c, h, w, _ = imgs.shape
+    dev = imgs.device
+    idx = (torch.rand(b, device=dev) < p).nonzero().squeeze(1)
+    if len(idx) == 0:
+        return imgs
+    nonblack = (imgs.amax(dim=(0, 1, 3, 4)) > 0).nonzero().squeeze(1)
+    r0, r1 = (int(nonblack[0]), int(nonblack[-1]) + 1) if len(nonblack) > 0 else (0, h)
+    hc = r1 - r0
+    n = len(idx)
+    nc = n * c
+    x = imgs[idx, :, r0:r1, :, :].float().div(255.0).permute(0, 1, 4, 2, 3).reshape(nc, 3, hc, w)
+
+    # 1. Per-camera in-bounds random crop/zoom (zero out-of-bounds pixels, commutes with resize_with_pad)
+    do_crop = torch.rand(nc, device=dev) < 0.85
+    s = torch.where(do_crop, 0.84 + 0.16 * torch.rand(nc, device=dev), torch.ones(nc, device=dev))
+    max_off = 1.0 - s
+    off_x = (torch.rand(nc, device=dev) * 2.0 - 1.0) * max_off
+    off_y = (torch.rand(nc, device=dev) * 2.0 - 1.0) * max_off
+    theta = torch.zeros(nc, 2, 3, device=dev, dtype=x.dtype)
+    theta[:, 0, 0] = s
+    theta[:, 1, 1] = s
+    theta[:, 0, 2] = off_x
+    theta[:, 1, 2] = off_y
+    grid = F.affine_grid(theta, list(x.shape), align_corners=False)
+    x = F.grid_sample(x, grid, mode="bilinear", padding_mode="border", align_corners=False)
+
+    # 2. Per-camera separable 5x5 Gaussian focus blur
+    blur_idx = (torch.rand(nc, device=dev) < 0.35).nonzero().squeeze(1)
+    if len(blur_idx) > 0:
+        sigma = 0.8 + 0.7 * torch.rand(len(blur_idx), 1, device=dev)
+        coords = torch.arange(-2, 3, device=dev, dtype=x.dtype).view(1, 5)
+        k1 = torch.exp(-0.5 * (coords / sigma).pow(2))
+        k1 = k1 / k1.sum(dim=1, keepdim=True)
+        # Apply separable horizontal then vertical depthwise conv across selected camera views
+        xb = x[blur_idx]  # [m, 3, hc, w]
+        m_b = len(blur_idx)
+        kh = k1[:, None, None, :].expand(m_b, 3, 1, 5).reshape(m_b * 3, 1, 1, 5)
+        kv = k1[:, None, :, None].expand(m_b, 3, 5, 1).reshape(m_b * 3, 1, 5, 1)
+        xb_g = xb.reshape(1, m_b * 3, hc, w)
+        xb_g = F.conv2d(F.pad(xb_g, (2, 2, 0, 0), mode="reflect"), kh, groups=m_b * 3)
+        xb_g = F.conv2d(F.pad(xb_g, (0, 0, 2, 2), mode="reflect"), kv, groups=m_b * 3)
+        x[blur_idx] = xb_g.reshape(m_b, 3, hc, w)
+
+    # 3. Per-camera brightness, contrast, saturation, and Gaussian sensor noise
+    def factor(lo: float, hi: float) -> torch.Tensor:
+        return (lo + (hi - lo) * torch.rand(nc, 1, 1, 1, device=dev)).to(x.dtype)
+
+    def gray(y: torch.Tensor) -> torch.Tensor:
+        return 0.299 * y[:, 0:1] + 0.587 * y[:, 1:2] + 0.114 * y[:, 2:3]
+
+    x = (x * factor(0.75, 1.25)).clamp(0.0, 1.0)
+    mean_g = gray(x).mean(dim=(2, 3), keepdim=True)
+    x = ((x - mean_g) * factor(0.70, 1.30) + mean_g).clamp(0.0, 1.0)
+    g = gray(x)
+    x = ((x - g) * factor(0.70, 1.30) + g).clamp(0.0, 1.0)
+    do_noise = (torch.rand(nc, 1, 1, 1, device=dev) < 0.35).to(x.dtype)
+    std = (2.0 + 5.0 * torch.rand(nc, 1, 1, 1, device=dev)) / 255.0
+    x = (x + torch.randn_like(x) * std * do_noise).clamp(0.0, 1.0)
+
+    out = imgs.clone()
+    out[idx, :, r0:r1, :, :] = (
+        x.mul(255.0).round().clamp(0.0, 255.0).to(torch.uint8).reshape(n, c, 3, hc, w).permute(0, 1, 3, 4, 2)
+    )
+    return out

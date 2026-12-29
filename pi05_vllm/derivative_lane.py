@@ -137,7 +137,7 @@ class DerivativeLane:
         self.vit = []
         for i in range(self.cut):
             p = f"vision_tower.vision_model.encoder.layers.{i}."
-            pair = lambda n: (w[p + n + ".weight"], w[p + n + ".bias"])  # noqa: E731
+            pair = lambda n, p=p: (w[p + n + ".weight"], w[p + n + ".bias"])  # noqa: E731
             q = {k: torch.cat([w[f"{p}self_attn.{x}_proj.{k}"] for x in "qkv"]).contiguous() for k in ("weight", "bias")}
             self.vit.append({"ln1": pair("layer_norm1"), "qkv": (q["weight"], q["bias"]), "o": pair("self_attn.out_proj"), "ln2": pair("layer_norm2"),
                              "up": pair("mlp.fc1"), "down": pair("mlp.fc2")})

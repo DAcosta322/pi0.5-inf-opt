@@ -68,7 +68,7 @@ def main() -> None:
             v_new, v_pred = (discretize_state(np.asarray(it[k], np.float64)).tolist() for k in ("s_new", "s_pred"))
             chunks = [comp.value_tokens[v] for v in v_pred]
             head = list(it["ids"])[: len(it["ids"]) - len(comp.tail) - sum(map(len, chunks))]
-            prompt = lambda vals: head + [t for v in vals for t in comp.value_tokens[v]] + comp.tail  # noqa: E731
+            prompt = lambda vals, head=head: head + [t for v in vals for t in comp.value_tokens[v]] + comp.tail  # noqa: E731
             if prompt(v_pred) != list(it["ids"]) or prompt(v_new) != list(it["ids_new"]):
                 raise ValueError(f"frame {f}: the prompt does not split into head, 8 values and tail")
             frames, vals = [it["new"], it["old"]], []

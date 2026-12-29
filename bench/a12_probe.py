@@ -122,7 +122,8 @@ def gemm(args) -> dict:
                 r["triton_sweep"] = {"top": best[:4], "measured": len(best)}
                 print(name, m, "triton_sweep", best[:2], flush=True)
             pathlib.Path(args.out).write_text(json.dumps(res, indent=1))
-        del ops, bf
+        ops = []
+        bf = []
         torch.cuda.empty_cache()
     return res
 

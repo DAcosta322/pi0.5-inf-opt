@@ -1,0 +1,24 @@
+{
+  "topology": "asym192",
+  "rtx_recipe": "q1v",
+  "rtx_fp8_ms": 3.728,
+  "rtx_q4a8_ms": 4.156,
+  "rtx_ms": 3.728,
+  "rtx_speedup": 2.2,
+  "l40s_ms": 5.483,
+  "l40s_speedup": 2.56,
+  "l4_ms": 11.135,
+  "l4_speedup": 3.24,
+  "thor_range_ms": [
+    13.02,
+    15.7
+  ],
+  "thor_mid_ms": 14.36,
+  "thor_speedup": 2.27,
+  "orin_range_ms": [
+    22.81,
+    22.81
+  ],
+  "orin_mid_ms": 22.81,
+  "orin_speedup": 8.11
+}

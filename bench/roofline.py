@@ -37,22 +37,23 @@ sys.path.insert(0, str(ROOT))
 # L40S: 864 GB/s, 733 FP8 / 362 bf16 dense; Jetson AGX Thor T5000: 273 GB/s, 517 dense FP8 (1035 "dense FP4 | sparse FP8"); Jetson AGX
 # Orin 64 GB: 204.8 GB/s, no FP8, about 43 dense FP16 (sources disagree). sm: the kernels' architecture (they are tuned for sm_120 only).
 DEVICES = {
-    "rtx": {"name": "RTX PRO 6000 Blackwell Server", "bw": 1597.0, "fp4": 2014.0, "fp8": 1007.0, "bf16": 503.8, "sm": 120},
-    "l40s": {"name": "L40S", "bw": 864.0, "fp4": None, "fp8": 733.0, "bf16": 362.0, "sm": 89},
-    "l4": {"name": "L4", "bw": 300.0, "fp4": None, "fp8": 242.5, "bf16": 121.0, "sm": 89},
-    "thor": {"name": "Jetson AGX Thor T5000", "bw": 273.0, "fp4": 1035.0, "fp8": 517.0, "bf16": 258.5, "sm": 110},
-    "orin": {"name": "Jetson AGX Orin 64GB", "bw": 204.8, "fp4": None, "fp8": None, "bf16": 42.5, "sm": 87},
+    "rtx": {"name": "RTX PRO 6000 Blackwell Server", "bw": 1597.0, "fp4": 2014.0, "fp8": 1007.0, "int8": 1007.0, "bf16": 503.8, "sm": 120},
+    "l40s": {"name": "L40S", "bw": 864.0, "fp4": None, "fp8": 733.0, "int8": 733.0, "bf16": 362.0, "sm": 89},
+    "l4": {"name": "L4", "bw": 300.0, "fp4": None, "fp8": 242.5, "int8": 242.5, "bf16": 121.0, "sm": 89},
+    "thor": {"name": "Jetson AGX Thor T5000", "bw": 273.0, "fp4": 1035.0, "fp8": 517.0, "int8": 517.0, "bf16": 258.5, "sm": 110},
+    "orin": {"name": "Jetson AGX Orin 64GB", "bw": 204.8, "fp4": None, "fp8": None, "int8": 85.0, "bf16": 42.5, "sm": 87},
 }
 STAGES = ("vision_embed", "prefix", "denoise")  # bench/ladder.py's stages_ms
 
 
 class Count:
     def __init__(self):
-        self.w4 = self.w8 = self.w16 = self.w32 = self.act = self.f4 = self.f8 = self.f16 = 0.0
+        self.w4 = self.w8 = self.w_i8 = self.w16 = self.w32 = self.act = 0.0
+        self.f4 = self.f8 = self.f_i8 = self.f16 = 0.0
 
     def gemm(self, k: int, n: int, rows: int, fmt: str = "bf16", act_fmt: str | None = None, times: int = 1) -> None:
         """y[rows, n] = x[rows, k] @ W[k, n]: W read once per time, x read, y written.
-        fmt: 'bf16' | 'fp8' | 'lin4' (4.5b W4A8) | 'nvfp4' (4.5b W4A4) | 'int4' (4.25b weight-only)."""
+        fmt: 'bf16' | 'fp8' | 'int8' (W8A8) | 'lin4' (4.5b W4A8) | 'nvfp4' (4.5b W4A4) | 'int4' (4.25b weight-only)."""
         w = k * n
         if fmt == "nvfp4":
             self.w4 += w * times * (4.5 / 4.0)  # 4.5 bits/weight stored as w4-equivalent (0.5625 B)
@@ -62,10 +63,18 @@ class Count:
             self.w4 += w * times * (4.5 / 4.0)
             self.f8 += 2.0 * w * rows * times
             ab = 1.0
+        elif fmt == "w4a8_int8":
+            self.w4 += w * times * (4.25 / 4.0)
+            self.f_i8 += 2.0 * w * rows * times
+            ab = 1.0
         elif fmt == "int4":
             self.w4 += w * times * (4.25 / 4.0)
             self.f16 += 2.0 * w * rows * times
             ab = 2.0
+        elif fmt == "int8":
+            self.w_i8 += w * times
+            self.f_i8 += 2.0 * w * rows * times
+            ab = 1.0
         elif fmt == "fp8":
             self.w8 += w * times
             self.f8 += 2.0 * w * rows * times
@@ -86,10 +95,10 @@ class Count:
         return self
 
     def bytes(self, fp8_ok: bool = True, fp4_ok: bool = True) -> float:
-        # int4/w4 weights stay 4-bit even on Orin (W4A16); fp8 weights expand to bf16 on devices without FP8.
+        # int4/w4 and int8 weights stay native even on Orin; fp8 weights expand to bf16 on devices without FP8.
         w4_b = self.w4 * 0.5
         w8_b = self.w8 * (1.0 if fp8_ok else 2.0)
-        return w4_b + w8_b + self.w16 * 2.0 + self.w32 * 4.0
+        return w4_b + w8_b + self.w_i8 * 1.0 + self.w16 * 2.0 + self.w32 * 4.0
 
     def floor_ms(self, dev: dict, activations: bool = False) -> float:
         fp8_ok = dev.get("fp8") is not None
@@ -98,14 +107,24 @@ class Count:
         mem = b / (dev["bw"] * 1e9)
         f8_peak = dev["fp8"] if fp8_ok else dev["bf16"]
         f4_peak = dev["fp4"] if fp4_ok else f8_peak
-        comp = self.f4 / (f4_peak * 1e12) + self.f8 / (f8_peak * 1e12) + self.f16 / (dev["bf16"] * 1e12)
+        i8_peak = dev.get("int8") or dev["bf16"]
+        comp = (
+            self.f4 / (f4_peak * 1e12)
+            + self.f8 / (f8_peak * 1e12)
+            + self.f_i8 / (i8_peak * 1e12)
+            + self.f16 / (dev["bf16"] * 1e12)
+        )
         return 1e3 * max(mem, comp)
 
     def summary(self) -> dict:
-        return {"weights_GB": round(self.bytes() / 1e9, 3), "weights_4b_GB": round(self.w4 * 0.5 / 1e9, 3),
-                "weights_fp8_GB": round(self.w8 / 1e9, 3), "activations_GB": round(self.act / 1e9, 3),
-                "fp4_TFLOP": round(self.f4 / 1e12, 3), "fp8_TFLOP": round(self.f8 / 1e12, 3),
-                "bf16_TFLOP": round(self.f16 / 1e12, 3)}
+        out = {"weights_GB": round(self.bytes() / 1e9, 3), "weights_4b_GB": round(self.w4 * 0.5 / 1e9, 3),
+               "weights_fp8_GB": round(self.w8 / 1e9, 3), "activations_GB": round(self.act / 1e9, 3),
+               "fp4_TFLOP": round(self.f4 / 1e12, 3), "fp8_TFLOP": round(self.f8 / 1e12, 3),
+               "bf16_TFLOP": round(self.f16 / 1e12, 3)}
+        if self.w_i8 > 0 or self.f_i8 > 0:
+            out["weights_int8_GB"] = round(self.w_i8 / 1e9, 3)
+            out["int8_TFLOP"] = round(self.f_i8 / 1e12, 3)
+        return out
 
 
 def shapes(model_dir: pathlib.Path) -> dict:
@@ -159,39 +178,71 @@ def recipe_formats(name: str) -> dict[str, str]:
         return {}
     p = ROOT / "results/quant" / f"{name}.json"
     if p.exists():
-        r = json.loads(p.read_text())["recipe"]["weights"]
+        rec = json.loads(p.read_text())["recipe"]
     else:
         from pi05_vllm.quant_apply import RECIPES
 
-        r = RECIPES[name]["weights"]
-    mp = {"fp8_channel": "fp8", "mxfp8": "fp8", "nvfp4": "nvfp4", "lin4": "lin4", "int4_g128": "int4"}
-    return {c: mp.get(fmt, "bf16") for c, (fmt, _) in r.items()}
+        rec = RECIPES[name]
+    r = rec["weights"]
+    act = rec.get("act", {})
+    mp = {
+        "fp8_channel": "fp8",
+        "mxfp8": "fp8",
+        "int8_channel": "int8",
+        "nvfp4": "nvfp4",
+        "lin4": "lin4",
+        "int4_g128": "int4",
+    }
+    out = {}
+    for c, (fmt, _) in r.items():
+        if fmt == "int4_g128" and act.get(c) == "int8_token":
+            out[c] = "w4a8_int8"
+        else:
+            out[c] = mp.get(fmt, "bf16")
+    return out
 
 
-def siglip(c: Count, s: dict, layers, fmts: dict[str, str], rows: int) -> None:
+def siglip(
+    c: Count,
+    s: dict,
+    layers,
+    fmts: dict[str, str],
+    rows: int,
+    *,
+    merge_vit: int | None = None,
+    merged_rows: int | None = None,
+) -> None:
     v = s["v"]
     d, f, hd = v["hidden_size"], v["intermediate_size"], v["hidden_size"] // v["num_attention_heads"]
     fq = fmts.get("siglip_qkv", "bf16")
+    fo = fmts.get("siglip_out", "bf16")
     f1 = fmts.get("siglip_fc1", "bf16")
     f2 = fmts.get("siglip_fc2", "bf16")
-    for _ in layers:
-        c.gemm(d, 3 * d, rows, fq, "fp8" if fq == "fp8" else None)
-        c.attn(rows // s["cams"], rows // s["cams"], v["num_attention_heads"], hd, v["num_attention_heads"], times=s["cams"])
-        c.gemm(d, d, rows)
-        c.gemm(d, f, rows, f1, "fp8" if f1 == "fp8" else None)
-        c.gemm(f, d, rows, f2, "fp8" if f2 == "fp8" else None)
+    for li in layers:
+        cur = merged_rows if (merge_vit is not None and merged_rows is not None and li >= merge_vit) else rows
+        c.gemm(d, 3 * d, cur, fq, "fp8" if fq == "fp8" else None)
+        if cur == 192 and s["cams"] == 2:
+            c.attn(64, 64, v["num_attention_heads"], hd, v["num_attention_heads"], times=1)
+            c.attn(128, 128, v["num_attention_heads"], hd, v["num_attention_heads"], times=1)
+        else:
+            c.attn(cur // s["cams"], cur // s["cams"], v["num_attention_heads"], hd, v["num_attention_heads"],
+                   times=s["cams"])
+        c.gemm(d, d, cur, fo, "fp8" if fo == "fp8" else None)
+        c.gemm(d, f, cur, f1, "fp8" if f1 == "fp8" else None)
+        c.gemm(f, d, cur, f2, "fp8" if f2 == "fp8" else None)
 
 
 def prefix(c: Count, s: dict, full: int, kv_only: int, fmts: dict[str, str], rows: int) -> None:
     p = s["p"]
     d, f, hd, h, kvh = p["hidden_size"], p["intermediate_size"], p["head_dim"], p["num_attention_heads"], p["num_key_value_heads"]
     fq = fmts.get("prefix_qkv", "bf16")
+    fo_a = fmts.get("prefix_o", "bf16")
     fi = fmts.get("prefix_mlp_in", "bf16")
     fo = fmts.get("prefix_mlp_out", "bf16")
     for _ in range(full):
         c.gemm(d, (h + 2 * kvh) * hd, rows, fq, "fp8" if fq == "fp8" else None)
         c.attn(rows, rows, h, hd, kvh)
-        c.gemm(h * hd, d, rows)
+        c.gemm(h * hd, d, rows, fo_a, "fp8" if fo_a == "fp8" else None)
         c.gemm(d, 2 * f, rows, fi, "fp8" if fi == "fp8" else None)
         c.gemm(f, d, rows, fo, "fp8" if fo == "fp8" else None)
     for _ in range(kv_only):
@@ -206,7 +257,7 @@ def expert(c: Count, s: dict, passes: int, fmts: dict[str, str], prefix_rows: in
     fi = fmts.get("expert_mlp_in", "bf16")
     fo = fmts.get("expert_mlp_out", "bf16")
     for _ in range(passes):
-        for _ in range(p["num_hidden_layers"]):  # one expert layer per prefix layer
+        for _ in range(e.get("num_hidden_layers", p["num_hidden_layers"])):  # one expert layer per prefix layer
             c.gemm(d, (h + 2 * kvh) * hd, rows, fa)
             c.attn(rows, prefix_rows + rows, h, hd, kvh)
             c.gemm(h * hd, d, rows, fa)
@@ -223,14 +274,18 @@ def expert(c: Count, s: dict, passes: int, fmts: dict[str, str], prefix_rows: in
 
 
 def lane(s: dict, weights: str, full_layers: int, kv_layers: int, passes: int, text: int, head_params: int = 0,
-         head_bf16: bool = False) -> dict[str, Count]:
-    fmts, img = recipe_formats(weights), s["cams"] * s["patches"]
+         head_bf16: bool = False, *, merge_vit: int | None = None, img_tokens: int | None = None) -> dict[str, Count]:
+    fmts, full_img = recipe_formats(weights), s["cams"] * s["patches"]
+    final_img = full_img if img_tokens is None else img_tokens
+    proj_img = final_img if merge_vit is not None else full_img
     st = {k: Count() for k in STAGES}
-    st["vision_embed"].gemm(3 * s["v"]["patch_size"] ** 2, s["v"]["hidden_size"], img)
-    siglip(st["vision_embed"], s, range(s["v"]["num_hidden_layers"]), fmts, img)
-    st["vision_embed"].gemm(s["v"]["hidden_size"], s["p"]["hidden_size"], img)
-    prefix(st["prefix"], s, full_layers, kv_layers, fmts, img + text)
-    expert(st["denoise"], s, passes, fmts, img + text, head_params, head_bf16=head_bf16)
+    st["vision_embed"].gemm(3 * s["v"]["patch_size"] ** 2, s["v"]["hidden_size"], full_img)
+    siglip(st["vision_embed"], s, range(s["v"]["num_hidden_layers"]), fmts, full_img,
+           merge_vit=merge_vit, merged_rows=final_img)
+    fm_p = fmts.get("mm_proj", "bf16")
+    st["vision_embed"].gemm(s["v"]["hidden_size"], s["p"]["hidden_size"], proj_img, fm_p, "fp8" if fm_p == "fp8" else None)
+    prefix(st["prefix"], s, full_layers, kv_layers, fmts, final_img + text)
+    expert(st["denoise"], s, passes, fmts, final_img + text, head_params, head_bf16=head_bf16)
     return st
 
 
@@ -282,6 +337,12 @@ def main() -> None:
     p.add_argument("--model", default=str(ROOT / "checkpoints/pi05_droid_vllm"))
     p.add_argument("--text", type=int, default=60, help="prompt tokens (DROID: 40-68)")
     p.add_argument("--head", default=str(ROOT / "results/train/a17_h/head.pt"), help="A17's sampler head (its passes and size)")
+    p.add_argument("--passes", type=int, default=None, help="override expert pass count if --head is absent")
+    p.add_argument("--merge-vit", type=int, default=None, help="add a merged-ViT lane (e.g. 3 for merge=vit:3)")
+    p.add_argument("--img-tokens", type=int, default=None, help="merged image token count (e.g. 192 or 128)")
+    p.add_argument("--recipe", default=None, help="extra recipe name (or comma-separated list) with --merge-vit / --img-tokens / --skip")
+    p.add_argument("--lane-prefix", default="fast2x", help="lane name prefix for custom --recipe lanes (default fast2x)")
+    p.add_argument("--skip", type=int, default=2, help="depth=skip:N for custom --recipe lane (default 2)")
     p.add_argument("--no-check", action="store_true", help="skip the check of the config's shapes against the safetensors headers")
     p.add_argument("--measured", action="append", default=[], help="<device>=<ladder json>[:<rung>] (A17's rung)")
     p.add_argument("--measured-edge", action="append", default=[],
@@ -294,7 +355,12 @@ def main() -> None:
     s = shapes(pathlib.Path(args.model))
     n = s["p"]["num_hidden_layers"]
     checked = None if args.no_check else check_shapes(pathlib.Path(args.model), s)
-    passes, head_params = head_info(args.head)
+    if pathlib.Path(args.head).exists():
+        passes, head_params = head_info(args.head)
+    else:
+        passes, head_params = (args.passes or 2), 1_500_000
+    if args.passes is not None:
+        passes = args.passes
     work = {
         "lossless": lane(s, "bf16", n, 0, 10, args.text),
         "A17": lane(s, "q1v", n - 3, 3, passes, args.text, head_params),
@@ -308,6 +374,17 @@ def main() -> None:
         "derivative_call": derivative_call(s),
         "derivative_prepare_original": lane(s, "q1v", n, 0, 10, args.text),
     }
+    if args.recipe is not None or args.merge_vit is not None or args.img_tokens is not None:
+        kv_l = min(n, args.skip + 1)
+        if args.recipe is not None:
+            recs = [r.strip() for r in args.recipe.split(",") if r.strip()]
+        else:
+            recs = ["q4a8_v", "q1v", "q8i4e"]
+        for rec in recs:
+            work[f"{args.lane_prefix}-{rec}"] = lane(
+                s, rec, n - kv_l, kv_l, passes, args.text, head_params, head_bf16=True,
+                merge_vit=args.merge_vit, img_tokens=args.img_tokens,
+            )
     def _rel(p_str: str) -> str:
         p = pathlib.Path(p_str)
         try:
@@ -339,11 +416,25 @@ def main() -> None:
                 eff[dk] = {k: round(st[k].floor_ms(DEVICES[dk]) / m[k], 4) for k in STAGES if m.get(k)}
                 eff[dk]["call"] = round(row["floor_ms"][dk] / m["wall_p50"], 4)
             row["measured_ms"], row["efficiency"] = measured, eff
-            lo = {k: min(e[k] for e in eff.values()) for k in STAGES}
-            hi = {k: max(e[k] for e in eff.values()) for k in STAGES}
-            row["estimate_ms"] = {dk: [round(sum(st[k].floor_ms(dev) / hi[k] for k in STAGES), 2),
-                                       round(sum(st[k].floor_ms(dev) / lo[k] for k in STAGES), 2)]
-                                  for dk, dev in DEVICES.items() if dk not in measured}
+            est: dict[str, list[float]] = {}
+            for dk, dev in DEVICES.items():
+                if dk in measured:
+                    continue
+                # For bandwidth-limited edge SoCs (Thor/Orin, <400 GB/s), calibrate stage efficiencies
+                # from measured bandwidth-regime GPUs (<1000 GB/s, e.g. L4/L40S) so 188-SM RTX launch
+                # overhead at small M does not inflate edge projections.
+                ref_effs = (
+                    [e for mk, e in eff.items() if DEVICES[mk]["bw"] < 1000.0]
+                    if dev["bw"] < 400.0
+                    else []
+                ) or list(eff.values())
+                lo = {k: min(e[k] for e in ref_effs) for k in STAGES}
+                hi = {k: max(e[k] for e in ref_effs) for k in STAGES}
+                est[dk] = [
+                    round(sum(st[k].floor_ms(dev) / hi[k] for k in STAGES), 2),
+                    round(sum(st[k].floor_ms(dev) / lo[k] for k in STAGES), 2),
+                ]
+            row["estimate_ms"] = est
         out["work"][name] = row
     parts = [float(x) for x in args.prepare_rtx_ms.split(",")]
     rtx = DEVICES["rtx"]

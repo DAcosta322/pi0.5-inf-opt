@@ -319,7 +319,6 @@ class FastVJP:
                 continue
             h, s1, q, k, v, p, h2, s2, slope_u, a = s
             if rows is not None:
-                n = len(h)
                 eight = (rows[:, None] * 8 + torch.arange(8, device=rows.device)).reshape(-1)
                 q, p = q.index_select(0, eight), p.index_select(0, eight).index_select(1, rows)
                 h, s1, k, v, h2, s2, slope_u, a = (pick(t) for t in (h, s1, k, v, h2, s2, slope_u, a))

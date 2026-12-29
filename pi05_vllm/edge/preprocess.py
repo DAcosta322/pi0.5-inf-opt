@@ -23,24 +23,44 @@ def resize_with_pad_gpu(
     """One image [H, W, 3] (or [3, H, W]) uint8/float -> [height, width, 3] uint8 on `device`."""
     if isinstance(image, np.ndarray):
         arr = image
+        if arr.ndim not in (2, 3) or 0 in arr.shape:
+            raise ValueError(f"observation image must be non-empty 2D/3D, got shape {arr.shape}")
         if np.issubdtype(arr.dtype, np.floating):
-            arr = (255.0 * arr).astype(np.uint8)
+            if not np.isfinite(arr).all():
+                raise ValueError("non-finite values in observation image")
+            arr = np.clip(255 * arr, 0, 255).astype(np.uint8)
+        elif arr.dtype != np.uint8:
+            raise ValueError(f"expected uint8 or floating image, got {arr.dtype}")
         if arr.ndim == 3 and arr.shape[0] == 3 and arr.shape[-1] != 3:
             arr = np.transpose(arr, (1, 2, 0))
         if arr.ndim == 2:
             arr = np.repeat(arr[..., None], 3, axis=-1)
+        elif arr.shape[-1] == 1:
+            arr = np.repeat(arr, 3, axis=-1)
+        elif arr.shape[-1] not in (3, 4):
+            raise ValueError(f"observation image must have 1, 3, or 4 channels, got shape {arr.shape}")
         arr = np.ascontiguousarray(arr[..., :3])
         if arr.shape[:2] == (height, width) and arr.dtype == np.uint8:
             return torch.from_numpy(arr).to(device=device, non_blocking=True)
         t = torch.from_numpy(arr).to(device=device, non_blocking=True)
     else:
+        if image.ndim not in (2, 3) or 0 in image.shape:
+            raise ValueError(f"observation image must be non-empty 2D/3D, got shape {tuple(image.shape)}")
         t = image.to(device=device, non_blocking=True)
         if t.is_floating_point():
-            t = (255.0 * t).to(torch.uint8)
+            if not bool(torch.isfinite(t).all()):
+                raise ValueError("non-finite values in observation image")
+            t = (255.0 * t).clamp(0.0, 255.0).to(torch.uint8)
+        elif t.dtype != torch.uint8:
+            raise ValueError(f"expected uint8 or floating image tensor, got {t.dtype}")
         if t.ndim == 3 and t.shape[0] == 3 and t.shape[-1] != 3:
             t = t.permute(1, 2, 0).contiguous()
         if t.ndim == 2:
             t = t.unsqueeze(-1).expand(-1, -1, 3)
+        elif t.shape[-1] == 1:
+            t = t.expand(-1, -1, 3)
+        elif t.shape[-1] not in (3, 4):
+            raise ValueError(f"observation image must have 1, 3, or 4 channels, got shape {tuple(t.shape)}")
         t = t[..., :3]
         if t.shape[:2] == (height, width) and t.dtype == torch.uint8:
             return t.contiguous()

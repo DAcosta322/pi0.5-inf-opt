@@ -1,0 +1,92 @@
+{
+  "device": {
+    "name": "NVIDIA L40S",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 142,
+    "vram_mb": 45508.6
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/droid_fast3x",
+    "action_horizon": 15,
+    "action_dim": 8,
+    "lossy": "tokens=asym192,weights=q4a8_p2_droid_fast3x,kernels=triton,depth=skip:2,head=droid_fast3x_h,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "e1fb8061a0a5",
+    "arch_profile": {
+      "name": "sm89_l40s",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l40s.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1443.1,
+    "quant_summary": {
+      "weights": "q4a8_p2_droid_fast3x",
+      "formats": {
+        "lin4": 40,
+        "fp8_channel": 42,
+        "int4_g128": 36
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 6.58,
+  "peak_allocated_mb": 1911.7,
+  "cpu_util_pct_back_to_back": 34.3,
+  "stages_ms": {
+    "vision_embed": 0.96,
+    "prefix": 0.981,
+    "denoise": 0.582,
+    "total": 2.502
+  },
+  "wall_ms": {
+    "n": 300,
+    "mean": 2.912,
+    "p50": 2.896,
+    "p90": 2.977,
+    "p99": 3.247,
+    "p999": 3.547,
+    "max": 3.583
+  },
+  "gpu_ms": {
+    "n": 300,
+    "mean": 2.551,
+    "p50": 2.55,
+    "p90": 2.565,
+    "p99": 2.608,
+    "p999": 2.704,
+    "max": 2.707
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 150,
+    "mean": 3.295,
+    "p50": 3.259,
+    "p90": 3.467,
+    "p99": 3.624,
+    "p999": 8.024,
+    "max": 8.78
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 3.8,
+  "vllm_imported": false
+}

@@ -65,7 +65,7 @@ def main() -> None:
         out["gemm"][f"{n},{k},0"] = list(best)
         out["us"][name] = {"default": round(default, 2), "best": round(res[best], 2), "candidates": len(res)}
         print(name, (n, k), tuple(best), out["us"][name], flush=True)
-        del ws
+        ws = None
     pathlib.Path(args.out).write_text(json.dumps(out, indent=1))
 
 

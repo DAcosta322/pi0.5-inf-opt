@@ -131,7 +131,7 @@ def main() -> None:
             # Re-run sample 0 last-touched: the stash holds its prefix K/V now (plugin call used the same prompt).
             pl = len(prompt["prompt_token_ids"]) + 2 * 256
 
-            def grab(model):
+            def grab(model, pl=pl):
                 return model.kv_stash[:, :pl].float().cpu()
 
             stash = llm.apply_model(grab)[0]

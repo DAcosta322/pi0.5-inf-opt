@@ -99,6 +99,11 @@ def main() -> None:
     p.add_argument("--calib-trials", default=None, help="libero: first,last trial indices to calibrate on")
     p.add_argument("--suffix", default="", help="artifact names are <recipe><suffix> (e.g. _libero)")
     p.add_argument("--calib-lossy", default="patches=letterbox")
+    p.add_argument("--engine", default="auto", choices=("auto", "torch", "fast"),
+                   help="calibration backend: 'torch' uses pure-PyTorch Pi05Torch (zero vLLM, supports asym192 & "
+                        "int8_channel); 'fast' uses vLLM Pi05FastPath (needed for fold/rotate transforms); 'auto' "
+                        "selects 'torch' whenever vLLM is absent or no fold/rotate transform is requested")
+    p.add_argument("--device", default="cuda", help="device for --engine torch (default: cuda)")
     p.add_argument("--gptq-block", type=int, default=128)
     p.add_argument("--damp", type=float, default=0.01)
     p.add_argument("--check-frames", type=int, default=8)
@@ -109,12 +114,7 @@ def main() -> None:
     import torch
 
     from pi05_vllm import quant_apply as qa
-    from pi05_vllm.engine import make_llm
-    from pi05_vllm.fastpath import FastDroidPolicy, Pi05FastPath
-    from pi05_vllm.io_processor import Pi05DroidCodec
-    from pi05_vllm.lossy import PROP_BIAS, LossyConfig
-    from pi05_vllm.quant_formats import decode, gptq, nvfp4_global_scale, rtn, weighted_error
-    from pi05_vllm.samples import client_side
+    from pi05_vllm.lossy import LossyConfig
 
     names = [r for r in args.recipes.split(",") if r]
     if not re.fullmatch(r"[a-z0-9_]*", args.suffix):
@@ -122,6 +122,28 @@ def main() -> None:
     for n in names:
         if n not in qa.RECIPES:
             raise SystemExit(f"unknown recipe {n!r}; known: {sorted(qa.RECIPES)}")
+    has_transforms = any(qa.RECIPES[n]["transforms"] for n in names)
+    engine_mode = args.engine
+    if engine_mode == "auto":
+        try:
+            import vllm  # noqa: F401
+
+            has_vllm = True
+        except ImportError:
+            has_vllm = False
+        engine_mode = "fast" if (has_transforms and has_vllm) else ("torch" if not has_transforms else "fast")
+    if engine_mode == "torch":
+        if has_transforms:
+            raise SystemExit("--engine torch does not support fold/rotate recipes; use --engine fast with vLLM")
+        _calibrate_torch(args, names)
+        return
+
+    from pi05_vllm.engine import make_llm
+    from pi05_vllm.fastpath import FastDroidPolicy, Pi05FastPath
+    from pi05_vllm.io_processor import Pi05DroidCodec
+    from pi05_vllm.lossy import PROP_BIAS
+    from pi05_vllm.quant_formats import decode, gptq, nvfp4_global_scale, rtn, weighted_error
+
     t0 = time.time()
     llm = make_llm(args.model)
     config = llm.llm_engine.model_config.hf_config
@@ -216,7 +238,7 @@ def main() -> None:
             stats[path] = st = Stats(k, mod.weight.device, need_h)
             prefix_cls = cls.startswith("prefix")
 
-            def hook(m, a, st=st, prefix_cls=prefix_cls):
+            def hook(m, a, st=st, prefix_cls=prefix_cls, valid=valid):
                 x = a[0]
                 if prefix_cls:
                     x = x[: valid["rows"]]
@@ -257,17 +279,17 @@ def main() -> None:
             raise RuntimeError(f"calibration hooks never fired for {len(silent)} modules, e.g. {silent[:3]}")
 
         # ---- quantise
-        def quantize(recipe: dict) -> tuple[dict, dict]:
+        def quantize(recipe: dict, masters_map: dict[str, torch.Tensor], stats_map: dict[str, Stats]) -> tuple[dict, dict]:
             out, errors = {}, {}
             for cls, (fmt, method) in recipe["weights"].items():
                 for _, path in qa.target_modules(config, [cls]):
                     pname = path + ".weight"
                     mod = model.get_submodule(path)
-                    w = masters.get(pname)
+                    w = masters_map.get(pname)
                     if w is None:
                         w = qa.fused_checkpoint_tensor(reader, pname, torch.float32)
                     w = w.to(mod.weight.device)
-                    st = stats[path]
+                    st = stats_map[path]
                     entry = {"format": fmt, "method": method, "class": cls}
                     if fmt == "nvfp4":  # what gptq/encode used: kernels need the E4M3 block codes = scales / g
                         entry["global_scale"] = float(nvfp4_global_scale(w))
@@ -277,7 +299,7 @@ def main() -> None:
                     else:
                         b = None
                         if bias_name is not None:
-                            b = masters.get(bias_name)
+                            b = masters_map.get(bias_name)
                             b = (b if b is not None else qa.fused_checkpoint_tensor(reader, bias_name)).to(w.device)
                         codes, scales, b_new = rtn(w, fmt, mean_input=st.mean() if b is not None else None, bias=b)
                         if b_new is not None:
@@ -301,7 +323,7 @@ def main() -> None:
                 first, out, errors = written[wkey]
             else:
                 with torch.inference_mode():
-                    out, errors = quantize(recipe)
+                    out, errors = quantize(recipe, masters, stats)
                 written[wkey] = (name, out, errors)
             meta = qa.save_artifact(name + args.suffix, recipe, args.model, out,
                                     same_codes_as=None if first is None else first + args.suffix, extra={
@@ -333,6 +355,253 @@ def main() -> None:
     print(f"bf16 lane after restore: max rel L2 {np.max(again):.1e} (must be 0)", flush=True)
     pathlib.Path(args.out).write_text(json.dumps(summary, indent=1, default=str))
     print(f"wrote {args.out} ({time.time() - t0:.0f} s)")
+
+
+def _torch_hook_name(path: str) -> str:
+    """Map a fused quant_apply module path to one Pi05Torch.lin name sharing its exact input tensor."""
+    if path.endswith(".self_attn.qkv_proj"):
+        # Use k_proj for prefix (runs even on kv-only layers) and q_proj for SigLIP/expert.
+        return path[: -len("qkv_proj")] + ("k_proj" if path.startswith("prefix_lm.") else "q_proj")
+    if path.endswith(".mlp.gate_up_proj"):
+        return path[: -len("gate_up_proj")] + "gate_proj"
+    return path
+
+
+def _has_checkpoint_bias(reader, path: str, fused_map: dict[str, tuple[str, ...]]) -> bool:
+    for fused, parts in fused_map.items():
+        if path.endswith("." + fused):
+            return (path[: -len(fused)] + parts[0] + ".bias") in reader
+    return (path + ".bias") in reader
+
+
+def _calibrate_torch(args, names: list[str]) -> None:
+    """Zero-vLLM quantization calibration using `Pi05Torch` + `Pi05DroidCodec` (supports asym192 & int8_channel)."""
+    import types
+
+    import torch
+
+    from pi05_train import fakequant
+    from pi05_train.model import Pi05Torch, assemble, pack_prefix
+    from pi05_train.train_distill import letterbox_patches, letterbox_positions
+    from pi05_train.train_sampler import encode_student_prefix
+    from pi05_vllm import quant_apply as qa
+    from pi05_vllm.codec import Pi05DroidCodec, load_hf_config_dict
+    from pi05_vllm.lossy import LossyConfig
+    from pi05_vllm.quant_formats import decode, gptq, nvfp4_global_scale, rtn, weighted_error
+
+    t0 = time.time()
+    dev = torch.device(args.device)
+    dtype = torch.bfloat16 if dev.type == "cuda" else torch.float32
+    config = load_hf_config_dict(args.model)
+    for n in names:
+        if problems := qa.recipe_formats_ok(qa.RECIPES[n], config):
+            raise SystemExit(f"recipe {n}: {problems}")
+
+    model = Pi05Torch(args.model, device=dev, dtype=dtype)
+    codec = Pi05DroidCodec(args.model, config)
+    reader = qa.CheckpointReader(args.model)
+
+    if args.calib_lossy == "distilled":
+        dnote = model.cfg.get("distilled") or {}
+        calib_cfg = LossyConfig.parse(dnote.get("levers") or "lossless")
+    else:
+        calib_cfg = LossyConfig.parse(args.calib_lossy)
+    if calib_cfg.weights != "bf16":
+        raise SystemExit("--calib-lossy must use bf16 weights")
+
+    trials = tuple(int(x) for x in args.calib_trials.split(",")) if args.calib_trials else None
+    obs, kinds = calibration_observations(args.data, args.frames, args.perturbed, args.source, trials)
+    prepped: list[tuple[np.ndarray, list[int]]] = []
+    for o in obs:
+        parsed = codec.observation(o)
+        ids = codec.prompt_ids_only(parsed)
+        raw_imgs = (
+            [parsed.exterior_image, parsed.wrist_image]
+            if hasattr(parsed, "exterior_image")
+            else [parsed.image, parsed.wrist_image]
+        )
+        from pi05_vllm.openpi_compat import resize_with_pad
+
+        imgs = np.stack([resize_with_pad(im, int(config.vision_config.image_size),
+                                         int(config.vision_config.image_size)) for im in raw_imgs], axis=0)
+        prepped.append((imgs, ids))
+    print(f"torch engine {time.time() - t0:.1f} s; {len(prepped)} calibration frames "
+          f"({kinds.count('clean')} clean), lossy={calib_cfg.label()}", flush=True)
+
+    def noise_for(f: int, s: int) -> torch.Tensor:
+        arr = np.random.default_rng((30_000, f, s)).standard_normal(
+            (model.horizon, model.action_dim), dtype=np.float32
+        )
+        return torch.from_numpy(arr).to(dev)
+
+    def run_prefix(imgs_np: np.ndarray, ids: list[int]):
+        imgs_t = torch.from_numpy(imgs_np).unsqueeze(0).to(dev)
+        if calib_cfg.patches == "letterbox":
+            patches = letterbox_patches(dev)
+            tok = model.vision(imgs_t.flatten(0, 1), patches=patches).view(1, -1, model.cfg["text_config"]["hidden_size"])
+            ipos = letterbox_positions(imgs_t.shape[1], dev)
+            h, pos, valid, _, pos0 = assemble(model, tok, ipos, None, [ids], imgs_t.shape[1])
+            kv = model.prefix(h, pos, valid, skip=calib_cfg.skip_layers)
+            return kv, valid, pos0, None
+        if calib_cfg.tokens == "all" and calib_cfg.merge_layer is None and calib_cfg.prop == "none":
+            h, pos, valid, pos0 = pack_prefix(model, imgs_t, [ids])
+            kv = model.prefix(h, pos, valid, skip=calib_cfg.skip_layers)
+            return kv, valid, pos0, None
+        return encode_student_prefix(
+            model, imgs_t, [ids],
+            tokens=calib_cfg.tokens, merge_vit=calib_cfg.merge_layer,
+            prop=calib_cfg.prop, skip=calib_cfg.skip_layers,
+        )
+
+    def rel_l2(a: np.ndarray, b: np.ndarray) -> float:
+        return float(np.linalg.norm(a - b) / max(np.linalg.norm(b), 1e-12))
+
+    check_idx = list(range(0, len(prepped), max(1, len(prepped) // args.check_frames)))[: args.check_frames]
+    with torch.inference_mode():
+        base = {}
+        for f in check_idx:
+            kv, valid, pos0, exp_bias = run_prefix(*prepped[f])
+            eps = noise_for(f, 0)[None, None]
+            base[f] = model.sample(kv, valid, pos0, eps, "euler10", bias=exp_bias)[0, 0].float().cpu().numpy()
+
+    targets: dict[str, tuple[str, bool]] = {}
+    for n in names:
+        for cls, (_, method) in qa.RECIPES[n]["weights"].items():
+            for _, path in qa.target_modules(config, [cls]):
+                prev = targets.get(path, (cls, False))
+                targets[path] = (cls, prev[1] or method == "gptq")
+
+    hook_to_path: dict[str, str] = {}
+    stats: dict[str, Stats] = {}
+    for path, (_, need_h) in targets.items():
+        hname = _torch_hook_name(path)
+        k = model.w[hname + ".weight"].shape[1]
+        stats[path] = Stats(k, dev, need_h)
+        hook_to_path[hname] = path
+
+    orig_lin = Pi05Torch.lin
+
+    def stats_lin(m_self, x: torch.Tensor, name: str, bias: bool = False) -> torch.Tensor:
+        path = hook_to_path.get(name)
+        if path is not None:
+            stats[path].add(x)
+        return orig_lin(m_self, x, name, bias)
+
+    t1 = time.time()
+    model.lin = types.MethodType(stats_lin, model)
+    try:
+        with torch.inference_mode():
+            for f, (imgs_np, ids) in enumerate(prepped):
+                kv, valid, pos0, exp_bias = run_prefix(imgs_np, ids)
+                eps = torch.stack([noise_for(f, s) for s in range(args.noises)], dim=0)[None]
+                model.sample(kv, valid, pos0, eps, "euler10", bias=exp_bias)
+                if f % 64 == 63:
+                    if dev.type == "cuda":
+                        torch.cuda.synchronize()
+                    print(f"  calibration frame {f + 1}/{len(prepped)} ({time.time() - t1:.0f} s)", flush=True)
+            if dev.type == "cuda":
+                torch.cuda.synchronize()
+    finally:
+        model.__dict__.pop("lin", None)
+    print(f"  statistics (torch): {time.time() - t1:.1f} s", flush=True)
+
+    n_text = config.text_config.num_hidden_layers
+    kv_only_layers = calib_cfg.kv_only_layers(n_text)
+    kv_only_paths = {
+        f"prefix_lm.layers.{i}.{p}"
+        for i in kv_only_layers
+        for p in ("mlp.gate_up_proj", "mlp.down_proj", "self_attn.o_proj")
+    }
+    silent = [path for path, st in stats.items() if st.n == 0 and path not in kv_only_paths]
+    if silent:
+        raise RuntimeError(f"calibration hooks never fired for {len(silent)} modules, e.g. {silent[:3]}")
+
+    summary = {"recipes": {}, "frames": len(prepped), "calib_lossy": calib_cfg.label(),
+               "noises": args.noises, "engine": "torch"}
+    written: dict[str, tuple[str, dict, dict]] = {}
+    for name in names:
+        recipe = qa.RECIPES[name]
+        t1 = time.time()
+        wkey = json.dumps(recipe["weights"], sort_keys=True)
+        first = None
+        if wkey in written:
+            first, out_tensors, errors = written[wkey]
+        else:
+            out_tensors, errors = {}, {}
+            with torch.inference_mode():
+                for cls, (fmt, method) in recipe["weights"].items():
+                    for _, path in qa.target_modules(config, [cls]):
+                        pname = path + ".weight"
+                        w = qa.fused_checkpoint_tensor(reader, pname, torch.float32).to(dev)
+                        st = stats[path]
+                        entry: dict = {"format": fmt, "method": method, "class": cls}
+                        if fmt == "nvfp4":
+                            entry["global_scale"] = float(nvfp4_global_scale(w))
+                        bias_name = path + ".bias" if _has_checkpoint_bias(reader, path, qa._FUSED) else None
+                        if method == "gptq" and st.n > 0:
+                            codes, scales = gptq(w, st.hessian(), fmt, block=args.gptq_block, damp=args.damp)
+                        else:
+                            b = None
+                            if bias_name is not None:
+                                b = qa.fused_checkpoint_tensor(reader, bias_name, torch.float32).to(dev)
+                            mean_in = st.mean() if (b is not None and st.n > 0) else None
+                            codes, scales, b_new = rtn(w, fmt, mean_input=mean_in, bias=b)
+                            if b_new is not None:
+                                entry.update(bias=b_new.to(torch.bfloat16), bias_name=bias_name)
+                        q = decode(codes, scales, fmt, torch.float32)
+                        if st.H is not None and st.n > 0:
+                            h = st.hessian()
+                            entry["rel_out_err"] = weighted_error(w, q, h) / max(
+                                weighted_error(w, torch.zeros_like(w), h), 1e-30
+                            )
+                        entry["rel_fro_err"] = float((q - w).norm() / w.norm())
+                        out_tensors[pname] = {"codes": codes, "scales": scales, **entry}
+                        errors[pname] = {k: v for k, v in entry.items() if k.startswith("rel_")}
+            written[wkey] = (name, out_tensors, errors)
+        meta = qa.save_artifact(
+            name + args.suffix, recipe, args.model, out_tensors,
+            same_codes_as=None if first is None else first + args.suffix,
+            extra={
+                "calibration": {"frames": len(prepped), "skipped": 0, "clean": kinds.count("clean"),
+                                "data": args.data, "calib_lossy": calib_cfg.label(), "noises": args.noises,
+                                "gptq_block": args.gptq_block, "damp": args.damp, "engine": "torch"},
+                "transform_rel_l2_max": 0.0,
+            },
+        )
+        worst = sorted(errors.items(), key=lambda kv: -kv[1].get("rel_out_err", kv[1]["rel_fro_err"]))[:5]
+        summary["recipes"][name] = {
+            "artifact": name + args.suffix, "digest": meta["digest"], "seconds": time.time() - t1,
+            "transform_rel_l2_max": 0.0, "worst_tensors": worst, "codes_of": first,
+            "mean_rel_out_err": float(np.mean([e["rel_out_err"] for e in errors.values()
+                                               if "rel_out_err" in e] or [np.nan])),
+        }
+        print(f"  {name}: digest {meta['digest']}, {len(out_tensors)} tensors, {time.time() - t1:.1f} s; "
+              f"worst {worst[:2]}", flush=True)
+
+    # Verify each artifact in fake-quantized Pi05Torch numerics vs bf16 reference on check_idx frames.
+    with torch.inference_mode():
+        for name in names:
+            fakequant.install(model, name + args.suffix)
+            try:
+                diffs = []
+                for f in check_idx:
+                    kv, valid, pos0, exp_bias = run_prefix(*prepped[f])
+                    eps = noise_for(f, 0)[None, None]
+                    got = model.sample(kv, valid, pos0, eps, "euler10", bias=exp_bias)[0, 0].float().cpu().numpy()
+                    diffs.append(rel_l2(got, base[f]))
+            finally:
+                fakequant._disable(model)
+                model.__dict__.pop("_fq", None)
+            summary["recipes"][name]["lane_rel_l2_vs_bf16"] = {
+                "mean": float(np.mean(diffs)), "max": float(np.max(diffs))
+            }
+            print(f"{name}: torch fakequant rel L2 vs bf16 mean {np.mean(diffs):.3e} max {np.max(diffs):.3e}",
+                  flush=True)
+
+    reader.close()
+    pathlib.Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(args.out).write_text(json.dumps(summary, indent=1, default=str))
+    print(f"wrote {args.out} ({time.time() - t0:.1f} s)")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,14 @@
 the jump arm (2026-12-19: what A17 alone and the null give on the scene arms' frames, the floor those arms are judged against).
   python bench/subset_gate.py results/r1_lane_i7_jump_s0.npz,results/r1_lane_i7_jump_s1.npz,results/r1_lane_i7_jump_s2.npz \
       results/r1_dev/ref__*.npz <candidate.npz> --null results/r1_dev/null__*.npz --out results/check/jump_gate_a17.json"""
-import argparse, glob, json, pathlib, subprocess, sys, tempfile
+import argparse
+import glob
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser()

@@ -1,11 +1,22 @@
-"""CPU tests (no GPU): prompt/tokenizer/image parity with openpi goldens, wire formats, checkpoint layout.
+"""CPU unit test suite (no GPU required): OpenPI parity, flow schedules, quantization, distillation, and serving logic.
 
-  .venv/bin/python -m pytest -q tests/test_cpu.py
+Run:
+    .venv/bin/python -m pytest -q tests/test_cpu.py
+
+Sections:
+    1. OpenPI Golden, Prompt, Normalization, & Wire Format Parity
+    2. Flow Schedules, LossyConfig, Perturbations, & R1 Quality Gates
+    3. Quantization Formats, Folding, Rotation, & GPTQ
+    4. Token/Patch Selectors, Kernel Operands, Add-Ons, & Teacher Caches
+    5. Distillation, LoRA, Pruning, Levers, & Bias Correction
+    6. Experimental Prepared, Difference, & Derivative Policies
+    7. Roofline & LIBERO Derivative Logic
 """
 
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import pathlib
 
@@ -16,16 +27,27 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CKPT = ROOT / "checkpoints/pi05_droid_vllm"
 GOLDEN = ROOT / "golden/pi05_droid_golden.npz"
 
+HAS_VLLM = importlib.util.find_spec("vllm") is not None
+HAS_TRANSFORMERS = importlib.util.find_spec("transformers") is not None
+
 needs_ckpt = pytest.mark.skipif(not (CKPT / "config.json").exists(), reason="converted checkpoint missing")
 needs_golden = pytest.mark.skipif(not GOLDEN.exists(), reason="run scripts/make_golden.py first")
+needs_vllm = pytest.mark.skipif(not HAS_VLLM, reason="vllm not installed")
+needs_transformers = pytest.mark.skipif(not HAS_TRANSFORMERS, reason="transformers not installed")
 
 
 @pytest.fixture(scope="module")
 def codec():
-    from pi05_vllm.config import Pi05Config
-    from pi05_vllm.io_processor import Pi05DroidCodec
+    if not (CKPT / "config.json").exists():
+        pytest.skip("converted checkpoint missing")
+    from pi05_vllm.codec import Pi05DroidCodec
 
-    return Pi05DroidCodec(str(CKPT), Pi05Config())
+    return Pi05DroidCodec(str(CKPT))
+
+
+# ==============================================================================
+# Section 1: OpenPI Golden, Prompt, Normalization, & Wire Format Parity
+# ==============================================================================
 
 
 @needs_ckpt
@@ -43,6 +65,7 @@ def test_prompt_tokens_and_images_match_openpi(codec):
 
 
 @needs_ckpt
+@needs_transformers
 def test_hf_tokenizer_matches_sentencepiece(codec):
     from transformers import AutoTokenizer
 
@@ -112,7 +135,7 @@ def test_msgpack_numpy_matches_openpi_wire_format():
 
 
 def test_json_b64_arrays_decode():
-    from pi05_vllm.io_processor import decode_arrays
+    from pi05_vllm.codec import decode_arrays
 
     a = np.random.default_rng(0).random((3, 4)).astype(np.float64)
     enc = {"x": {"b64": base64.b64encode(a.tobytes()).decode(), "shape": [3, 4], "dtype": a.dtype.str}, "p": "t"}
@@ -157,6 +180,8 @@ def test_prompt_token_table_matches_sentencepiece(codec):
             assert tok.prompt_ids(p, state) == pi05_prompt_token_ids(tok.encode, p, state, tok.max_len)
 
 
+@needs_vllm
+@needs_transformers
 def test_image_to_uint8_matches_images_to_uint8():
     """The fast lane's per-image conversion equals the multimodal processor's for every supported input form."""
     from pi05_vllm.openpi_compat import image_to_uint8
@@ -175,7 +200,11 @@ def test_image_to_uint8_matches_images_to_uint8():
     assert np.shares_memory(image_to_uint8(u8, 224), u8)  # client-resized uint8: no copy before the staging buffer
 
 
-# ------------------------------------------------------------------------------------- Phase 3 levers
+# ==============================================================================
+# Section 2: Flow Schedules, LossyConfig, Perturbations, & R1 Quality Gates
+# ==============================================================================
+
+
 def test_flow_schedules():
     from pi05_vllm.flow import flow_timesteps
     from pi05_vllm.sampler import FlowSchedule, euler, get_schedule, grid
@@ -230,6 +259,7 @@ def _run_parallel(sched, x0):
     return out
 
 
+@needs_vllm
 def test_parallel_schedules():
     import torch
 
@@ -330,6 +360,7 @@ def _original_ada_table(times, w_in, b_in, w_out, b_out, denses, width):
     return table
 
 
+@needs_vllm
 def test_ada_producers_reproduce_build_ada_table():
     import torch
     from torch import nn
@@ -360,6 +391,7 @@ def test_ada_producers_reproduce_build_ada_table():
                        _original_ada_table(euler(10).times, *args))
 
 
+@needs_vllm
 def test_denoise_update_rule():
     import types
 
@@ -404,10 +436,16 @@ def test_letterbox_rows_are_padding_on_droid_frames():
     for DROID's 180x320 cameras, and the fast lane's 8-byte-word check must agree with a plain check."""
     from pi05_vllm.lossy import LETTERBOX_ROWS
     from pi05_vllm.openpi_compat import image_to_uint8
-    from pi05_vllm.samples import client_side, droid_frames
+    from pi05_vllm.samples import client_side, droid_frames, droid_observation
 
     path = ROOT / "data/droid101_dev.npz"
-    frames = droid_frames(str(path))[:64] if path.exists() else droid_frames()
+    default_path = ROOT / "data/droid_frames.npz"
+    if path.exists():
+        frames = droid_frames(str(path))[:64]
+    elif default_path.exists():
+        frames = droid_frames()
+    else:
+        frames = [droid_observation(i) for i in (0, 2, 3)]
     r0, r1 = LETTERBOX_ROWS
     ps, size = 14, 224
     for fr in frames:
@@ -425,6 +463,7 @@ def test_letterbox_rows_are_padding_on_droid_frames():
     assert words[: r0 * ps * size * 3 // 8].any()
 
 
+@needs_vllm
 def test_sampler_calibration_harness():
     """scripts/calibrate_sampler.py: the closed-form last beta, and run_schedule == Pi05ActionExpert.denoise."""
     import sys
@@ -465,9 +504,9 @@ def test_sampler_calibration_harness():
 def test_perturbations_keep_letterbox_and_are_deterministic():
     from pi05_vllm.lossy import LETTERBOX_ROWS
     from pi05_vllm.perturb import CAMERA_KEYS, KINDS, perturb_observation
-    from pi05_vllm.samples import client_side, droid_frames
+    from pi05_vllm.samples import client_side, droid_frames, droid_observation
 
-    fr = droid_frames()[0]
+    fr = droid_frames()[0] if (ROOT / "data/droid_frames.npz").exists() else droid_observation(0)
     r0, r1 = LETTERBOX_ROWS
     for kind in KINDS:
         a, b = perturb_observation(fr, kind, 7), perturb_observation(fr, kind, 7)
@@ -606,6 +645,12 @@ def _prefix_layer(h, sd, i, pos):
     return h, k, v
 
 
+# ==============================================================================
+# Section 3: Quantization Formats, Folding, Rotation, & GPTQ
+# ==============================================================================
+
+
+@needs_ckpt
 def test_prefix_folds_and_rotation_are_exact():
     """Norm folding, GeGLU channel scaling and the Hadamard rotation leave every layer's K/V unchanged (fp64)."""
     import torch
@@ -654,6 +699,7 @@ def test_prefix_folds_and_rotation_are_exact():
     assert float(h_rot.abs().max() / h_rot.std()) < float(h_ref.abs().max() / h_ref.std())
 
 
+@needs_ckpt
 def test_siglip_norm_folding_is_exact():
     import torch
     import torch.nn.functional as F
@@ -700,8 +746,8 @@ def test_quant_formats_and_gptq():
     assert torch.equal(round_e2m1(ties), torch.tensor([0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0]))
     g = torch.Generator().manual_seed(0)
     w = torch.randn(256, 512, generator=g)
-    expect = {"fp8_channel": (0.01, 0.05), "mxfp8": (0.01, 0.05), "nvfp4": (0.05, 0.16), "mxfp4": (0.06, 0.2),
-              "int4_g128": (0.05, 0.16), "lin4": (0.03, 0.16)}
+    expect = {"fp8_channel": (0.01, 0.05), "mxfp8": (0.01, 0.05), "int8_channel": (0.004, 0.025),
+              "nvfp4": (0.05, 0.16), "mxfp4": (0.06, 0.2), "int4_g128": (0.05, 0.16), "lin4": (0.03, 0.16)}
     for fmt in FORMATS:
         codes, scales = encode(w, fmt)
         q = decode(codes, scales, fmt, dtype=torch.float32)
@@ -722,16 +768,16 @@ def test_quant_formats_and_gptq():
     mix = torch.randn(512, 512, generator=g) / 512**0.5 + torch.eye(512)
     x = torch.randn(4096, 512, generator=g) @ mix * torch.linspace(0.2, 3.0, 512)
     h = x.T @ x / x.shape[0]
-    for fmt in ("nvfp4", "int4_g128", "mxfp8", "fp8_channel"):
+    for fmt in ("nvfp4", "int4_g128", "mxfp8", "fp8_channel", "int8_channel"):
         e_rtn = weighted_error(w, fake_quant(w, fmt), h)
         codes, scales = gptq(w, h, fmt)
         e_gptq = weighted_error(w, decode(codes, scales, fmt, torch.float32), h)
         assert e_gptq < 0.8 * e_rtn, (fmt, e_gptq / e_rtn)
-    # Activation fake quant: per-token fp8 and nvfp4 blocks, relative error in the expected ranges.
+    # Activation fake quant: per-token fp8, int8, and nvfp4 blocks, relative error in the expected ranges.
     a = torch.randn(64, 512, generator=g).to(torch.bfloat16)
-    for fmt, hi in (("fp8_token", 0.05), ("nvfp4", 0.16)):
+    for fmt, lo, hi in (("fp8_token", 0.005, 0.05), ("int8_token", 0.002, 0.03), ("nvfp4", 0.005, 0.16)):
         r = float((act_fake_quant(a, fmt).float() - a.float()).norm() / a.float().norm())
-        assert 0.005 < r < hi, (fmt, r)
+        assert lo < r < hi, (fmt, r)
 
 
 def test_joint_position_codec_matches_openpi_transforms(codec):
@@ -802,6 +848,7 @@ def test_ni_analysis_on_synthetic_arms(tmp_path):
     assert len(ni_analysis.load(path)) == 600
 
 
+@needs_ckpt
 def test_transform_tensors_fused_names_are_exact(monkeypatch):
     """quant_apply.transform_tensors (per layer, model parameter names with fused qkv / gate_up) leaves a two-layer
     prefix's K/V and a SigLIP layer + projector exact in fp64 (projector output rotated, as the residual stream)."""
@@ -922,6 +969,7 @@ def test_apply_tensors_and_restore():
         apply_tensors(model, "c", {"nope.weight": new_w})
 
 
+@needs_ckpt
 def test_quant_artifact_round_trip(tmp_path, monkeypatch):
     """save_artifact -> artifact_tensors decodes exactly what was quantised; shared codes are hard-linked; activate
     swaps the decoded weights in and bf16 restores the originals."""
@@ -970,6 +1018,11 @@ def test_quant_artifact_round_trip(tmp_path, monkeypatch):
     assert torch.equal(layer.mlp.gate_up_proj.weight, w0) and not qa._state(model)["hooks"]
     with pytest.raises(FileNotFoundError):
         qa.activate(model, "missing")
+
+
+# ==============================================================================
+# Section 4: Token/Patch Selectors, Kernel Operands, Add-Ons, & Teacher Caches
+# ==============================================================================
 
 
 def test_token_selectors():
@@ -1493,6 +1546,11 @@ def test_compressor_layouts(tmp_path, monkeypatch):
     fp32 = hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()[:12]
     blob["compress_dtype"] = "bf16"
     assert c.digest() == hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()[:12] != fp32
+
+
+# ==============================================================================
+# Section 5: Distillation, LoRA, Pruning, Levers, & Bias Correction
+# ==============================================================================
 
 
 def test_prefix_freeze_matches_full_layers_with_frozen_rows_put_back():
@@ -2391,6 +2449,11 @@ def test_bias_correct_folds_the_dev_offset_into_the_output_bias(tmp_path):
     rep = json.loads((out / "bias_correction.json").read_text())
     assert rep["dims"] == [0, 1, 2, 3, 4, 5, 6]
     assert abs(rep["offset_robot"]["j7"] - (off_clean[6] + off_pert[6]) / 2) < 1e-6
+
+
+# ==============================================================================
+# Section 6: Experimental Prepared, Difference, & Derivative Policies
+# ==============================================================================
 
 
 def test_bridge_cells_and_zero_start():
@@ -3345,6 +3408,11 @@ def test_stream_protocol_round_trip_and_service():
     assert rep["why"] == "age"  # the skipped prep's frame: the strict lane answers
     service.close()
     assert service.error is None and service.stats["errors"] == 0 and service.stats["answer_age"] == 2
+
+
+# ==============================================================================
+# Section 7: Roofline & LIBERO Derivative Logic
+# ==============================================================================
 
 
 def test_roofline_counts_a_small_checkpoint(tmp_path):

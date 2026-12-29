@@ -151,7 +151,7 @@ def main() -> None:
             gripper = np.asarray(ex[PREFIX + "gripper_position"], np.float64).reshape(n, 1)
             for k in range(args.per_episode):
                 t = int((k + 1) * n / (args.per_episode + 1))
-                dec = lambda key: np.asarray(Image.open(io.BytesIO(ex[PREFIX + key][t])).convert("RGB"))  # noqa: E731
+                dec = lambda key, ex=ex, t=t: np.asarray(Image.open(io.BytesIO(ex[PREFIX + key][t])).convert("RGB"))  # noqa: E731
                 frames["exterior"].append(dec("exterior_image_1_left"))
                 frames["wrist"].append(dec("wrist_image_left"))
                 frames["joint_position"].append(joints[t])

@@ -21,8 +21,6 @@ import pathlib
 import sys
 import time
 
-import numpy as np
-
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from bench._phase0_common import ROOT, Results, graph_time_us, guarded, rel_err  # noqa: E402
 from bench.lossy_smoke import dist, pcts  # noqa: E402

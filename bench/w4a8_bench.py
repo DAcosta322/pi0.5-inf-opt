@@ -80,7 +80,7 @@ def main() -> None:
                 except Exception as e:  # noqa: BLE001
                     r[arm] = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
                 print(name, m, arm, r[arm], flush=True)
-            del ops
+            ops = []
             torch.cuda.empty_cache()
             fp8 = args.weights == "fp8"
             count = fp8_n if fp8 else w4_n
@@ -101,7 +101,7 @@ def main() -> None:
                          "rel_max": max((s["rel"] for s in ok), default=None),
                          "all_repeatable": all(s["repeatable"] for s in ok)}
             print(name, m, args.weights, json.dumps(r[args.weights])[:900], flush=True)
-            del copies
+            copies = []
             torch.cuda.empty_cache()
             pathlib.Path(args.out).write_text(json.dumps(res, indent=1))
 

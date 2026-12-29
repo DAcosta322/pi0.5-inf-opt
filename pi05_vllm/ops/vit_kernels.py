@@ -51,7 +51,10 @@ TUNED_VIT: dict[tuple[int, int, bool], VitGemmConfig] = {
     (2048, 2048, False): VitGemmConfig(128, 128, 64, 8, 8, 3),  # o
     (32768, 2048, True): VitGemmConfig(128, 256, 64, 8, 8, 3),  # gate_up fp8
     (2048, 16384, True): VitGemmConfig(128, 128, 128, 8, 8, 3),  # down fp8
+    (16384, 2048, True): VitGemmConfig(64, 128, 64, 8, 4, 3),  # pruned ffn=8192 gate_up fp8
+    (2048, 8192, True): VitGemmConfig(64, 128, 128, 8, 4, 3),  # pruned ffn=8192 down fp8
 }
+TUNED_VIT_SMALL: dict[tuple[int, int, bool], VitGemmConfig] = {}
 
 
 # PI05_VIT_FC2_PAD: SigLIP's fc1 N / fc2 K zero-padded 4304 -> 4352 (34 blocks of 128, no masked K tail). Bit-exact;
@@ -64,35 +67,41 @@ GROUP = 128
 TUNED_VIT_GROUP: dict[tuple[int, int, str], VitGemmConfig] = {}
 
 
-def vit_config(n: int, k: int, fp8: bool, *, group: int = 0, quant_out: int = 0) -> VitGemmConfig:
+def vit_config(n: int, k: int, fp8: bool, *, group: int = 0, quant_out: int = 0, m: int = 512) -> VitGemmConfig:
     """The tuned tile, else a default. quant_out=G: block_n G (the producer of group scales); group=G: block_k dividing
     G (their consumer). Both start from the per-token config's other dimensions."""
     if quant_out or group:
         t = TUNED_VIT_GROUP.get((n, k, "out" if quant_out else "in"))
         if t is not None:
             return t
-        c = vit_config(n, k, fp8)
+        c = vit_config(n, k, fp8, m=m)
         if quant_out:
             return c._replace(block_n=quant_out)
         return c if group % c.block_k == 0 else c._replace(block_k=min(group, 128))
-    cfg = TUNED_VIT.get((n, k, fp8))
-    if cfg is not None:
-        return cfg
-    return VitGemmConfig(64, 64, 128 if fp8 else 64, 8, 4, 3)
+    cfg = TUNED_VIT_SMALL.get((n, k, fp8)) if m <= 256 else None
+    if cfg is None:
+        cfg = TUNED_VIT.get((n, k, fp8))
+    if cfg is None:
+        cfg = VitGemmConfig(64, 64, 128 if fp8 else 64, 8, 4, 3)
+    if m <= 256 and cfg.block_m > 64 and triton.cdiv(m, cfg.block_m) * triton.cdiv(n, cfg.block_n) < 128:
+        nw = 4 if (64 * cfg.block_n // (4 * 32) <= 256 and cfg.num_warps > 4) else cfg.num_warps
+        cfg = cfg._replace(block_m=64, num_warps=nw)
+    return cfg
 
 
 def vit_configs(n: int, k: int, fp8: bool, m: int = 512) -> list[VitGemmConfig]:
-    """Sweep candidates (bench/tune_vit.py) for m rows: at least 32 CTAs, at most 512 or two tiles per 128 columns,
+    """Sweep candidates (bench/tune_vit.py) for m rows: at least 16 CTAs, at most 512 or two tiles per 128 columns,
     shared memory within 96 KB, accumulator at most 256 fp32 registers per thread."""
     import itertools
 
     out = []
     elt = 1 if fp8 else 2
-    for bm, bn, bk, nw, ns in itertools.product((64, 128), (64, 128, 256), (64, 128) if fp8 else (32, 64, 128),
+    bms = (32, 64, 128) if m <= 256 else (64, 128)
+    for bm, bn, bk, nw, ns in itertools.product(bms, (64, 128, 256), (64, 128) if fp8 else (32, 64, 128),
                                                 (4, 8), (2, 3, 4, 5)):
         ctas = triton.cdiv(m, bm) * triton.cdiv(n, bn)
         smem = (bm + bn) * bk * elt * ns
-        if not 32 <= ctas <= max(512, 2 * triton.cdiv(m, 128) * triton.cdiv(n, 128)):
+        if not 16 <= ctas <= max(512, 2 * triton.cdiv(m, 128) * triton.cdiv(n, 128)):
             continue
         if smem > 96 * 1024 or bm * bn // (nw * 32) > 256:
             continue
@@ -345,6 +354,227 @@ def _vit_attn_kernel(qkv_ptr, out_ptr, scale_log2, SEQ: tl.constexpr, D_MODEL: t
     tl.store(ob + d1[None, :], o1.to(out_ptr.dtype.element_ty), mask=m1[None, :])
 
 
+@triton.jit
+def _patch_embed_kernel(
+    pix_ptr,
+    w_ptr,
+    b_ptr,
+    pos_ptr,
+    out_ptr,
+    M,
+    N,
+    stride_wn,
+    stride_pos,
+    stride_cm,
+    GRID: tl.constexpr,
+    PATCH: tl.constexpr,
+    K_REAL: tl.constexpr,
+    K_PAD: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
+    """Fused uint8 NHWC patch embedding: `[n_img, H, W, 3]` u8 -> `(u8 * 2/255 - 1) @ W^T + bias + pos_emb` bf16.
+
+    Replaces 7 PyTorch/cuDNN fp32 conv2d + permute + normalize + pos_emb launches with a single Tensor-Core GEMM.
+    `w_ptr` is `[N, K_PAD]` bf16 in `(dy, dx, ch)` order (zero-padded from `K_REAL = PATCH * PATCH * 3` to `K_PAD`).
+    """
+    pid = tl.program_id(0)
+    num_m = tl.cdiv(M, BLOCK_M)
+    pid_m = pid % num_m
+    pid_n = pid // num_m
+    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    rows_m = tl.where(offs_m < M, offs_m, 0).to(tl.int64)
+    rows_n = tl.where(offs_n < N, offs_n, 0).to(tl.int64)
+
+    patches_per_img: tl.constexpr = GRID * GRID
+    img_stride: tl.constexpr = GRID * PATCH * GRID * PATCH * 3
+    row_stride: tl.constexpr = GRID * PATCH * 3
+    patch_row_bytes: tl.constexpr = PATCH * 3
+
+    c = rows_m // patches_per_img
+    p = rows_m % patches_per_img
+    py = p // GRID
+    px = p % GRID
+    base_pix = c * img_stride + (py * PATCH) * row_stride + px * patch_row_bytes
+
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    offs_k_base = tl.arange(0, BLOCK_K)
+    for k0 in range(0, K_PAD, BLOCK_K):
+        k_idx = k0 + offs_k_base
+        k_mask = k_idx < K_REAL
+        dy = k_idx // patch_row_bytes
+        rem = k_idx % patch_row_bytes
+        pix_offs = base_pix[:, None] + dy[None, :].to(tl.int64) * row_stride + rem[None, :].to(tl.int64)
+        u8 = tl.load(pix_ptr + pix_offs, mask=k_mask[None, :], other=0)
+        a_f = tl.where(k_mask[None, :], u8.to(tl.float32) * (2.0 / 255.0) - 1.0, 0.0).to(tl.bfloat16)
+        w_tile = tl.load(w_ptr + rows_n[:, None] * stride_wn + k_idx[None, :])
+        acc = tl.dot(a_f, tl.trans(w_tile), acc)
+
+    m_mask = offs_m < M
+    n_mask = offs_n < N
+    bias = tl.load(b_ptr + offs_n, mask=n_mask, other=0.0)
+    pos = tl.load(pos_ptr + p[:, None] * stride_pos + offs_n[None, :], mask=m_mask[:, None] & n_mask[None, :], other=0.0)
+    y = (acc + bias[None, :] + pos).to(tl.bfloat16)
+    tl.store(out_ptr + offs_m.to(tl.int64)[:, None] * stride_cm + offs_n[None, :], y, mask=m_mask[:, None] & n_mask[None, :])
+
+
+def patch_embed(
+    pixels_u8: torch.Tensor,
+    patch_w_nhwc_bf16: torch.Tensor,
+    patch_b32: torch.Tensor,
+    pos_emb32: torch.Tensor,
+    *,
+    patch_size: int = 14,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Single-kernel Triton SigLIP patch embedding from `[n_img, H, W, 3]` uint8 to `[n_img * grid^2, D]` bf16."""
+    n_img, h, w_im, ch = pixels_u8.shape
+    assert h == w_im and ch == 3 and h % patch_size == 0 and pixels_u8.is_contiguous()
+    grid = h // patch_size
+    m = n_img * grid * grid
+    n, k_pad = patch_w_nhwc_bf16.shape
+    k_real = patch_size * patch_size * 3
+    assert k_pad >= k_real and k_pad % 64 == 0 and patch_w_nhwc_bf16.dtype == torch.bfloat16
+    if out is None:
+        out = torch.empty(m, n, dtype=torch.bfloat16, device=pixels_u8.device)
+    bm, bn, bk = 64, 64, 64
+    tiles = triton.cdiv(m, bm) * triton.cdiv(n, bn)
+    _patch_embed_kernel[(tiles,)](
+        pixels_u8,
+        patch_w_nhwc_bf16,
+        patch_b32,
+        pos_emb32,
+        out,
+        m,
+        n,
+        patch_w_nhwc_bf16.stride(0),
+        pos_emb32.stride(0),
+        out.stride(0),
+        GRID=grid,
+        PATCH=patch_size,
+        K_REAL=k_real,
+        K_PAD=k_pad,
+        BLOCK_M=bm,
+        BLOCK_N=bn,
+        BLOCK_K=bk,
+        num_warps=4,
+        num_stages=2,
+    )
+    return out
+
+
+@triton.jit
+def _vit_attn_2cam_kernel(
+    qkv_ptr,
+    out_ptr,
+    scale_log2,
+    S0: tl.constexpr,
+    S1: tl.constexpr,
+    D_MODEL: tl.constexpr,
+    HD: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    D0: tl.constexpr,
+    D1: tl.constexpr,
+):
+    """Single-launch tiled online-softmax SigLIP attention for 2 cameras with equal or unequal sequence lengths."""
+    pid_m = tl.program_id(0)
+    head = tl.program_id(1)
+    t0: tl.constexpr = S0 // BLOCK_M
+    is_c0 = pid_m < t0
+    base = tl.where(is_c0, 0, S0)
+    seq = tl.where(is_c0, S0, S1)
+    tile = tl.where(is_c0, pid_m, pid_m - t0)
+
+    rows = (base + tile * BLOCK_M + tl.arange(0, BLOCK_M)).to(tl.int64)
+    d0 = tl.arange(0, D0)
+    d1 = D0 + tl.arange(0, D1)
+    m1 = d1 < HD
+    stride = 3 * D_MODEL
+    v_dtype = qkv_ptr.dtype.element_ty
+    qb = qkv_ptr + head * HD
+    kb = qb + D_MODEL
+    vb = qb + 2 * D_MODEL
+
+    q0 = tl.load(qb + rows[:, None] * stride + d0[None, :])
+    q1 = tl.load(qb + rows[:, None] * stride + d1[None, :], mask=m1[None, :], other=0.0)
+
+    m_i = tl.full((BLOCK_M,), float("-inf"), dtype=tl.float32)
+    l_i = tl.zeros((BLOCK_M,), dtype=tl.float32)
+    acc0 = tl.zeros((BLOCK_M, D0), dtype=tl.float32)
+    acc1 = tl.zeros((BLOCK_M, D1), dtype=tl.float32)
+
+    n_blocks = seq // BLOCK_N
+    for nb in range(0, n_blocks):
+        keys = (base + nb * BLOCK_N + tl.arange(0, BLOCK_N)).to(tl.int64)
+        k0 = tl.load(kb + keys[:, None] * stride + d0[None, :])
+        k1 = tl.load(kb + keys[:, None] * stride + d1[None, :], mask=m1[None, :], other=0.0)
+        s = tl.dot(q0, tl.trans(k0))
+        s = tl.dot(q1, tl.trans(k1), s) * scale_log2
+        m_ij = tl.maximum(m_i, tl.max(s, 1))
+        alpha = tl.exp2(m_i - m_ij)
+        p = tl.exp2(s - m_ij[:, None])
+        l_i = l_i * alpha + tl.sum(p, 1)
+        acc0 = acc0 * alpha[:, None]
+        acc1 = acc1 * alpha[:, None]
+        pb = p.to(v_dtype)
+        v0 = tl.load(vb + keys[:, None] * stride + d0[None, :])
+        v1 = tl.load(vb + keys[:, None] * stride + d1[None, :], mask=m1[None, :], other=0.0)
+        acc0 = tl.dot(pb, v0, acc0)
+        acc1 = tl.dot(pb, v1, acc1)
+        m_i = m_ij
+
+    o0 = acc0 / l_i[:, None]
+    o1 = acc1 / l_i[:, None]
+    ob = out_ptr + head * HD + rows[:, None] * D_MODEL
+    tl.store(ob + d0[None, :], o0.to(out_ptr.dtype.element_ty))
+    tl.store(ob + d1[None, :], o1.to(out_ptr.dtype.element_ty), mask=m1[None, :])
+
+
+def vit_attention_varlen(
+    qkv: torch.Tensor,
+    cam_seqs: tuple[int, ...],
+    heads: int,
+    hd: int,
+    scale: float,
+    *,
+    out: torch.Tensor | None = None,
+    block_m: int | None = None,
+) -> torch.Tensor:
+    """Single-launch SigLIP attention supporting 2 cameras with equal or unequal seq lengths (multiples of 64)."""
+    assert len(cam_seqs) == 2
+    s0, s1 = int(cam_seqs[0]), int(cam_seqs[1])
+    d = heads * hd
+    rows = s0 + s1
+    bm = block_m if block_m is not None else (16 if rows <= 256 else 32)
+    assert s0 % 64 == 0 and s1 % 64 == 0 and s0 % bm == 0 and s1 % bm == 0, (cam_seqs, bm)
+    assert qkv.shape == (rows, 3 * d) and qkv.is_contiguous()
+    d0 = 1 << (hd.bit_length() - 1)
+    d1 = 0 if d0 == hd else max(16, triton.next_power_of_2(hd - d0))
+    if out is None:
+        out = torch.empty(rows, d, dtype=qkv.dtype, device=qkv.device)
+    assert out.shape == (rows, d) and out.is_contiguous()
+    grid = (s0 // bm + s1 // bm, heads)
+    _vit_attn_2cam_kernel[grid](
+        qkv,
+        out,
+        scale * 1.4426950408889634,
+        S0=s0,
+        S1=s1,
+        D_MODEL=d,
+        HD=hd,
+        BLOCK_M=bm,
+        BLOCK_N=64,
+        D0=d0,
+        D1=max(d1, 16),
+        num_warps=4,
+        num_stages=1,
+    )
+    return out
+
+
 def vit_attention(qkv: torch.Tensor, n_img: int, seq: int, heads: int, hd: int, scale: float, *,
                   out: torch.Tensor | None = None, cfg: VitAttnConfig | None = None) -> torch.Tensor:
     """qkv [n_img * seq, 3 * heads * hd] bf16 -> attention output [n_img * seq, heads * hd] bf16 (see _vit_attn_kernel).
@@ -383,7 +613,7 @@ def vit_gemm(a: torch.Tensor, w: torch.Tensor, *, bias: torch.Tensor | None = No
     if fp8:
         assert a_scale is not None and w_scale is not None
         assert a_scale.dtype == torch.float32 and w_scale.dtype == torch.float32
-    cfg = cfg or vit_config(n, k, fp8, group=a_group, quant_out=quant_out)
+    cfg = cfg or vit_config(n, k, fp8, group=a_group, quant_out=quant_out, m=m)
     if a_group:
         assert fp8 and a_group % cfg.block_k == 0, (a_group, cfg)
         assert a_scale.shape == (m, triton.cdiv(k, a_group)) and a_scale.stride(1) == 1, a_scale.shape

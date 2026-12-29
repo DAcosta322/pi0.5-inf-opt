@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "pi05-vllm"
 version = "0.2.0"
 description = "Physical Intelligence pi0.5 (openpi) standalone edge runtime (Jetson Thor/Orin & Blackwell) and vLLM 0.31 plugin"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.10"
 # Lightweight standalone edge runtime dependencies (ARM64/JetPack compatible; torch + triton provided by JetPack or CUDA wheel).
 dependencies = [
     "msgpack>=1.0",
@@ -24,6 +24,10 @@ train = ["transformers>=4.48", "tqdm>=4.66"]
 numba = ["numba>=0.60"]
 dev = ["pytest>=8.0", "ruff>=0.8"]
 
+[project.scripts]
+pi05-serve = "pi05_vllm.serve:main"
+pi05-manifest = "pi05_vllm.manifest:main"
+
 [project.entry-points."vllm.general_plugins"]
 pi05 = "pi05_vllm:register"
 
@@ -32,6 +36,21 @@ pi05_droid = "pi05_vllm.io_processor:io_processor_qualname"
 
 [tool.setuptools.packages.find]
 include = ["pi05_vllm*"]
+
+[tool.setuptools.package-data]
+"pi05_vllm" = ["py.typed", "_data/*.json", "_data/profiles/*.json"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E501", "E731", "E741", "B007", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+# Standalone benchmark scripts use sys.path.insert before imports and immediate one-shot timing lambdas.
+"bench/**/*.py" = ["B023", "E402"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

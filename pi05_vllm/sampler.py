@@ -1,19 +1,14 @@
-"""Flow-matching step grids for the action expert (a Phase 3 lever).
+"""Flow-matching step schedules for the Action Expert (`FlowSchedule` and `ParallelSchedule`).
 
-openpi integrates dx/dt = v(x, t) from t = 1 (noise) to t = 0 with N uniform Euler steps (pi05_droid: N = 10).
-A FlowSchedule fixes, for step k = 0 .. K-1:
-  times[k]  the timestep fed to the time MLP (an fp32 value);
-  steps[k]  h_k, the update step (negative; the steps sum to -1);
-  betas[k]  velocity extrapolation: x <- x + h_k * (v_k + beta_k * (v_k - v_{k-1})), with beta_0 = 0.
+OpenPI integrates `dx/dt = v(x, t)` from `t = 1` (Gaussian noise) to `t = 0` (normalized actions) over `N` uniform
+Euler steps (`pi05_droid` default: `N = 10`). A `FlowSchedule` parameterizes each step `k = 0 .. K - 1` by:
+  - `times[k]`: fp32 timestep passed to the adaptive RMSNorm time MLP;
+  - `steps[k]`: negative step size `h_k` (summing to `-1`);
+  - `betas[k]`: velocity extrapolation coefficient (`x <- x + h_k * (v_k + beta_k * (v_k - v_{k-1}))`, `beta_0 = 0`).
 
-euler(N) reproduces openpi exactly: times = flow_timesteps(N) (fp32 accumulation), h_k = -1/N as a Python float (so
-h_k * v rounds to bf16 like JAX's weak-typed product and the sum stays fp32), betas = 0. Non-uniform grids with
-fitted betas come from scripts/calibrate_sampler.py (results/sampler_fits.json) and are loaded by name.
-
-A ParallelSchedule spends each sequential expert pass on several nodes of openpi's 10-step grid at once. An expert pass
-is bound by streaming its weights, so 8 timesteps x 15 rows cost little more than one, and refining the whole
-trajectory two or three times gets closer to the 10-step output than two or three Euler steps do. Its coefficients
-come from bench/sampler_study.py --export (results/parallel_fits.json), also loaded by name.
+`euler(N)` matches OpenPI's fp32 timestep accumulation exactly. Non-uniform fitted schedules are loaded by name from
+`results/sampler_fits.json` (`scripts/calibrate_sampler.py`). `ParallelSchedule` evaluates multiple trajectory nodes
+simultaneously per sequential expert pass (`results/parallel_fits.json`).
 """
 
 from __future__ import annotations

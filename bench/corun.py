@@ -94,7 +94,7 @@ def main() -> None:
                     torch.cuda.current_stream().wait_stream(side)
 
                 ta, tb, tab = _time_graph(prefix), _time_graph(expert_step), _time_graph(both)
-                del pw
+                pw = []
                 torch.cuda.empty_cache()
                 gain = ta + tb - tab
                 return {"prefix_us": round(ta, 1), "expert_step_us": round(tb, 1), "corun_us": round(tab, 1),

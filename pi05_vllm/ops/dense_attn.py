@@ -39,14 +39,19 @@ def vllm_encoder_attn_settings(attn_layer) -> dict:
 class PrefixAttention:
     def __init__(self, *, max_tokens: int, num_heads: int, head_dim: int, device: torch.device, backend: str = "fa2",
                  fa_settings: dict | None = None, config: AttnConfig = DEFAULT_PREFIX_ATTN_CONFIG, pdl: bool = False,
-                 balanced: bool = False, key_bias: tuple[int, float] | None = None):
-        """key_bias: (n, b) adds b (natural log units) to the logits of keys [0, n) (lever prop); Triton only."""
+                 balanced: bool = False, key_bias: tuple[int, float] | None = None,
+                 key_bias2: tuple[int, float] | None = None):
+        """key_bias: (n1, b1) adds b1 (natural log units) to keys [0, n1); key_bias2: (n2, b2) adds b2 to [n1, n2).
+        Triton backend only."""
         if backend not in ("fa2", "triton", "sdpa"):
             raise ValueError(f"unknown prefix attention backend {backend!r}")
-        if key_bias is not None and key_bias[0] > 0 and backend != "triton":
+        has_bias = (key_bias is not None and key_bias[0] > 0) or (key_bias2 is not None and key_bias2[0] > 0)
+        if has_bias and backend != "triton":
             raise ValueError("a key bias needs the triton prefix attention backend")
         n_bias = key_bias[0] if key_bias is not None else 0
+        n_bias2 = key_bias2[0] if key_bias2 is not None else 0
         self.key_bias = (int(n_bias), float(key_bias[1]) * 1.4426950408889634) if n_bias > 0 else (0, 0.0)
+        self.key_bias2 = (int(n_bias2), float(key_bias2[1]) * 1.4426950408889634) if n_bias2 > 0 else (0, 0.0)
         self.backend = backend
         self.num_heads = num_heads
         self.head_dim = head_dim
@@ -140,6 +145,8 @@ class PrefixAttention:
             BALANCED=self.balanced,
             N_BIAS=self.key_bias[0],
             BIAS_LOG2=self.key_bias[1],
+            N_BIAS2=self.key_bias2[0],
+            BIAS2_LOG2=self.key_bias2[1],
             num_warps=cfg.num_warps,
             num_stages=cfg.num_stages,
             launch_pdl=self.pdl,

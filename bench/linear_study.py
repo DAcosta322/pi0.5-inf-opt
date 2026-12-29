@@ -31,7 +31,6 @@ import argparse
 import json
 import os
 import pathlib
-import re
 import sys
 import time
 
@@ -140,11 +139,13 @@ def project_kv(ref: CpuRef, i: int, h: torch.Tensor):
 def run_prefix(ref: CpuRef, h: torch.Tensor, pos: torch.Tensor, maps: dict[int, LinearMap], cut=None, readout=None):
     """Per-layer (K with RoPE, V, None) as CpuRef.prefix returns them. cut (with readout None: stale projections)."""
     kv = []
+    out: torch.Tensor | None = None
     for i in range(ref.L):
         if cut is not None and i > cut:
             if readout is None:
                 k, v = project_kv(ref, i, h)
             else:
+                assert out is not None
                 j = (i - cut - 1) * 2 * D
                 k, v = out[:, j : j + D], out[:, j + D : j + 2 * D]
             kv.append((rope(k, pos), v, None))

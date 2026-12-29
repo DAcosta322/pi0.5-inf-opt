@@ -345,7 +345,7 @@ def test_skinny_splitk_matches_reference(wfmt, shape):
             ref = acc.to(torch.bfloat16)
         for cfg in cfgs:
             out = skinny_splitk(x, packed, cfg, gelu_mul=gelu)
-            torch.testing.assert_close(out, ref, atol=2e-3, rtol=2**-7, msg=lambda s: f"{cfg} m={m}: {s}")
+            torch.testing.assert_close(out, ref, atol=2e-3, rtol=2**-7, msg=lambda s, cfg=cfg, m=m: f"{cfg} m={m}: {s}")
             assert torch.equal(skinny_splitk(x, packed, cfg, gelu_mul=gelu), out), f"{cfg}: not deterministic"
             static = torch.empty_like(out)
             graph = torch.cuda.CUDAGraph()
@@ -389,7 +389,7 @@ def test_skinny_splitk_rows_bitexact(wfmt, shape):
             blocks = torch.cat([skinny_splitk(x[i : i + 15], packed, cfg, gelu_mul=gelu) for i in range(0, m, 15)])
             assert torch.equal(out, blocks), f"{tag}: row tiles differ from 16-row blocks"
             torch.testing.assert_close(out, ref, atol=4e-3 if gelu else 2e-3, rtol=2**-6 if gelu else 2**-7,
-                                       msg=lambda s: f"{tag}: {s}")
+                                       msg=lambda s, tag=tag: f"{tag}: {s}")
             static = torch.empty_like(out)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph):
@@ -519,7 +519,7 @@ def test_expert_attention_variants_bitexact(prefix_len):
     for cfg in (AttnConfig(16, 64, 8, 8, 2), AttnConfig(16, 32, 4, 4, 3), AttnConfig(32, 64, 16, 8, 1),
                 AttnConfig(16, 32, 20, 4, 1)):
         for balanced in (False, True):
-            def make(**kw):
+            def make(cfg=cfg, balanced=balanced, **kw):
                 a = TritonExpertAttention(num_slots=slots, horizon=h, num_heads=NQ, head_dim=D, device=DEV,
                                           config=cfg, balanced=balanced, **kw)
                 a.set_prefix_len(p_dev)
@@ -726,12 +726,12 @@ def test_vit_gemm_matches_reference(shape, fp8, m):
     cands = vit_configs(n, k, fp8)
     for cfg in (vit_config(n, k, fp8), cands[0], cands[-1]):
         out = vit_gemm(a, b, bias=bias, cfg=cfg, **args)
-        torch.testing.assert_close(out.float(), lin.float(), atol=2e-2, rtol=2**-7, msg=lambda s: f"{cfg}: {s}")
+        torch.testing.assert_close(out.float(), lin.float(), atol=2e-2, rtol=2**-7, msg=lambda s, cfg=cfg: f"{cfg}: {s}")
         out = vit_gemm(a, b, bias=bias, gelu=True, cfg=cfg, **args)
-        torch.testing.assert_close(out.float(), gelu.float(), atol=2e-2, rtol=2**-7, msg=lambda s: f"gelu {cfg}: {s}")
+        torch.testing.assert_close(out.float(), gelu.float(), atol=2e-2, rtol=2**-7, msg=lambda s, cfg=cfg: f"gelu {cfg}: {s}")
         h = res.clone()
         vit_gemm(a, b, bias=bias, residual=h, out=h, cfg=cfg, **args)
-        torch.testing.assert_close(h.float(), with_res.float(), atol=3e-2, rtol=2**-7, msg=lambda s: f"res {cfg}: {s}")
+        torch.testing.assert_close(h.float(), with_res.float(), atol=3e-2, rtol=2**-7, msg=lambda s, cfg=cfg: f"res {cfg}: {s}")
 
 
 def test_vit_layer_norm_and_quant():

@@ -1,0 +1,184 @@
+{
+ "recipes": {
+  "q1v_p2": {
+   "artifact": "q1v_p2_fast3x_proto",
+   "digest": "6fdd89d54b79",
+   "seconds": 65.09402084350586,
+   "transform_rel_l2_max": 0.0,
+   "worst_tensors": [
+    [
+     "expert.layers.7.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.13913236558437347
+     }
+    ],
+    [
+     "expert.layers.6.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1280336230993271
+     }
+    ],
+    [
+     "expert.layers.0.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1267365962266922
+     }
+    ],
+    [
+     "expert.layers.1.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12363163381814957
+     }
+    ],
+    [
+     "expert.layers.5.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12213445454835892
+     }
+    ]
+   ],
+   "codes_of": null,
+   "mean_rel_out_err": 0.00029583050893048344,
+   "lane_rel_l2_vs_bf16": {
+    "mean": 0.10419512633234262,
+    "max": 0.24845720827579498
+   }
+  },
+  "q4a8_p2": {
+   "artifact": "q4a8_p2_fast3x_proto",
+   "digest": "914cee0bb1cf",
+   "seconds": 46.26272249221802,
+   "transform_rel_l2_max": 0.0,
+   "worst_tensors": [
+    [
+     "expert.layers.7.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.13913236558437347
+     }
+    ],
+    [
+     "expert.layers.6.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1280336230993271
+     }
+    ],
+    [
+     "expert.layers.0.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1267365962266922
+     }
+    ],
+    [
+     "expert.layers.1.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12363163381814957
+     }
+    ],
+    [
+     "expert.layers.5.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12213445454835892
+     }
+    ]
+   ],
+   "codes_of": null,
+   "mean_rel_out_err": 0.004187297074234506,
+   "lane_rel_l2_vs_bf16": {
+    "mean": 0.24995049694553018,
+    "max": 0.5836396813392639
+   }
+  },
+  "q4i8_rtn": {
+   "artifact": "q4i8_rtn_fast3x_proto",
+   "digest": "826720f7262a",
+   "seconds": 44.40544509887695,
+   "transform_rel_l2_max": 0.0,
+   "worst_tensors": [
+    [
+     "expert.layers.7.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.13913236558437347
+     }
+    ],
+    [
+     "expert.layers.6.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1280336230993271
+     }
+    ],
+    [
+     "expert.layers.0.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1267365962266922
+     }
+    ],
+    [
+     "expert.layers.1.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12363163381814957
+     }
+    ],
+    [
+     "expert.layers.5.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12213445454835892
+     }
+    ]
+   ],
+   "codes_of": null,
+   "mean_rel_out_err": 0.004648270451399374,
+   "lane_rel_l2_vs_bf16": {
+    "mean": 0.1356349727138877,
+    "max": 0.303295761346817
+   }
+  },
+  "q4nv_v": {
+   "artifact": "q4nv_v_fast3x_proto",
+   "digest": "49e66261c3c6",
+   "seconds": 53.30430746078491,
+   "transform_rel_l2_max": 0.0,
+   "worst_tensors": [
+    [
+     "expert.layers.7.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.13913236558437347
+     }
+    ],
+    [
+     "expert.layers.6.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1280336230993271
+     }
+    ],
+    [
+     "expert.layers.0.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.1267365962266922
+     }
+    ],
+    [
+     "expert.layers.1.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12363163381814957
+     }
+    ],
+    [
+     "expert.layers.5.mlp.down_proj.weight",
+     {
+      "rel_fro_err": 0.12213445454835892
+     }
+    ]
+   ],
+   "codes_of": null,
+   "mean_rel_out_err": 0.00016887425297088036,
+   "lane_rel_l2_vs_bf16": {
+    "mean": 0.0991577603854239,
+    "max": 0.26829594373703003
+   }
+  }
+ },
+ "frames": 16,
+ "calib_lossy": "tokens=pool2,depth=skip:2,merge=vit:2,prop=both",
+ "noises": 1,
+ "engine": "torch"
+}

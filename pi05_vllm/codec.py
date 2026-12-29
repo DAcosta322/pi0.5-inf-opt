@@ -1,9 +1,17 @@
-"""vLLM-free openpi observation/action codec (DROID & LIBERO), shared by the standalone edge engine, the WebSocket/SHM
-servers, and the vLLM IOProcessor plugin."""
+"""vLLM-free OpenPI observation/action codec for DROID and LIBERO checkpoints.
+
+Shared by the standalone `EdgePolicy`, the WebSocket/POSIX-SHM policy server, and the vLLM `IOProcessor` plugin.
+Responsibilities:
+  - Validate and decode JSON base64 arrays (`decode_arrays`) using `msgpack_numpy` wire-safety checks.
+  - Normalize/discretize robot state and compose PaliGemma SentencePiece prompt token IDs (`Pi05Tokenizer`).
+  - Unnormalize model action chunks `[..., H, action_dim]` back to robot units `[..., H, robot_action_dim]`,
+    adding delta-action state references when configured and verifying every output action is finite.
+"""
 
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import os
 import pathlib
@@ -13,6 +21,7 @@ from typing import Any
 
 import numpy as np
 
+from pi05_vllm.msgpack_numpy import validate_wire_dtype, validate_wire_shape
 from pi05_vllm.openpi_compat import OBSERVATION_FORMATS, DroidObservation, Pi05PromptTokens, load_norm_stats
 
 TOKENIZER_FILE = "paligemma_tokenizer.model"
@@ -20,8 +29,18 @@ TOKENIZER_FILE = "paligemma_tokenizer.model"
 
 def _decode_array(value: Any) -> np.ndarray:
     if isinstance(value, Mapping) and "b64" in value:
-        raw = base64.b64decode(value["b64"])
-        return np.frombuffer(raw, dtype=np.dtype(value.get("dtype", "uint8"))).reshape(value["shape"])
+        if "shape" not in value:
+            raise ValueError("b64-encoded array is missing required 'shape' field")
+        b64_val = value["b64"]
+        if not isinstance(b64_val, (str, bytes)):
+            raise ValueError(f"b64 field must be str or bytes, got {type(b64_val).__name__}")
+        try:
+            raw = base64.b64decode(b64_val, validate=True)
+        except (binascii.Error, ValueError) as e:
+            raise ValueError(f"invalid base64 payload: {e}") from e
+        dt = validate_wire_dtype(value.get("dtype", "uint8"))
+        shape = validate_wire_shape(value["shape"], dt.itemsize, len(raw))
+        return np.frombuffer(raw, dtype=dt).reshape(shape)
     return np.asarray(value)
 
 
@@ -125,4 +144,6 @@ class Pi05DroidCodec:
             d = self.delta_action_dims
             out = np.array(out, dtype=np.float64)
             out[..., :d] += self.delta_reference(obs)[:d]
+        if not np.isfinite(out).all():
+            raise RuntimeError("non-finite robot actions produced")
         return out

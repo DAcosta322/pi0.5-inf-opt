@@ -64,7 +64,8 @@ def main() -> None:
         res[spec] = {"p50_ms": round(ts[len(ts) // 2], 4), "p99_ms": round(ts[int(len(ts) * 0.99)], 4),
                      "params_m": round(sum(x.numel() for x in net.parameters()) / 1e6, 1)}
         print(spec, res[spec], flush=True)
-        del net, g
+        net = None
+        del g
     pathlib.Path(args.out).write_text(json.dumps(res, indent=1))
 
 

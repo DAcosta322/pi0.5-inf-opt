@@ -1,0 +1,91 @@
+{
+  "device": {
+    "name": "NVIDIA L40S",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 142,
+    "vram_mb": 45508.6
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/droid_fast3x",
+    "action_horizon": 15,
+    "action_dim": 8,
+    "lossy": "tokens=asym192,weights=q4i8_droid_fast3x,kernels=triton,depth=skip:2,head=droid_fast3x_h_orin,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "e990cef8f0ec",
+    "arch_profile": {
+      "name": "sm89_l40s",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l40s.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1456.9,
+    "quant_summary": {
+      "weights": "q4i8_droid_fast3x",
+      "formats": {
+        "int4_g128": 64,
+        "int8_channel": 54
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 10.03,
+  "peak_allocated_mb": 1648.0,
+  "cpu_util_pct_back_to_back": 20.6,
+  "stages_ms": {
+    "vision_embed": 1.132,
+    "prefix": 1.102,
+    "denoise": 0.581,
+    "total": 2.797
+  },
+  "wall_ms": {
+    "n": 200,
+    "mean": 3.16,
+    "p50": 3.149,
+    "p90": 3.183,
+    "p99": 3.318,
+    "p999": 3.699,
+    "max": 3.755
+  },
+  "gpu_ms": {
+    "n": 200,
+    "mean": 2.849,
+    "p50": 2.849,
+    "p90": 2.857,
+    "p99": 2.877,
+    "p999": 2.921,
+    "max": 2.925
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 100,
+    "mean": 3.56,
+    "p50": 3.578,
+    "p90": 3.788,
+    "p99": 3.901,
+    "p999": 5.72,
+    "max": 5.922
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 4.3,
+  "vllm_imported": false
+}

@@ -155,9 +155,17 @@ class TritonFp8Op(VllmFp8Op):
     def gemm_q(self, xq: torch.Tensor, xs: torch.Tensor, bias: torch.Tensor | None = None,
                out_dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
         if self.k >= 2048 and self.k % 128 == 0 and out_dtype == torch.bfloat16:
-            from pi05_vllm.ops.w4a8 import DEFAULT_W4, TUNED_W4, fp8_gemm
+            from pi05_vllm.ops.w4a8 import DEFAULT_W4, TUNED_W4, TUNED_W4_SMALL, fp8_gemm
 
-            cfg = TUNED_W4.get((self.n, self.k), DEFAULT_W4)
+            m = xq.shape[0]
+            cfg = TUNED_W4_SMALL.get((self.n, self.k)) if m <= 256 else None
+            if cfg is None:
+                cfg = TUNED_W4.get((self.n, self.k), DEFAULT_W4)
+                if m <= 256 and cfg.split == 1:
+                    if self.k >= 8192 and self.k % (cfg.block_k * 4) == 0:
+                        cfg = cfg._replace(split=4)
+                    elif self.k >= 2048 and self.k % (64 * 2) == 0:
+                        cfg = cfg._replace(block_k=64, split=2)
             return fp8_gemm(xq, xs.reshape(-1), self.w_row, self.ws_1d, cfg, bias=bias)
         from pi05_vllm.ops.vit_kernels import vit_gemm
 
@@ -260,6 +268,119 @@ class Int4W4A16Op:
         return y.view(*shape[:-1], self.n) if out is None else y
 
 
+class Int8W8A8Op:
+    """W8A8 INT8 Tensor-Core op for Ampere (`sm_86`/`sm_87` Jetson AGX Orin) and newer GPUs.
+
+    Weights are stored as symmetric signed `int8` `[N, K]` with fp32 per-row scales `[N]`; activations are
+    quantized dynamically per token (`prequant = "int8_token"`). Supports fused bias, tanh-GELU, and residual
+    epilogues via `ops/int8_gemm.py`.
+    """
+
+    prequant = "int8_token"
+
+    def __init__(self, codes: torch.Tensor, scales: torch.Tensor, device, bias: torch.Tensor | None = None):
+        n, k = codes.shape
+        self.n, self.k = n, k
+        self.kp = _round_up(k, 64)
+        w = codes.to(device=device, dtype=torch.int8).contiguous()
+        if self.kp != k:
+            w = F.pad(w, (0, self.kp - k))
+        self.w = w
+        self.ws = scales.float().reshape(n).contiguous().to(device)
+        self.bias = bias.to(device=device, dtype=torch.bfloat16).contiguous() if bias is not None else None
+        self.nbytes = self.w.numel() + self.ws.numel() * 4 + (0 if self.bias is None else self.bias.numel() * 2)
+
+    def gemm_q(
+        self,
+        xq: torch.Tensor,
+        xs: torch.Tensor,
+        bias: torch.Tensor | None = None,
+        *,
+        gelu: bool = False,
+        residual: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        from pi05_vllm.ops.int8_gemm import int8_gemm
+
+        if self.kp != xq.shape[1]:
+            xq = F.pad(xq, (0, self.kp - xq.shape[1]))
+        b = self.bias if bias is None else bias
+        return int8_gemm(xq, xs.reshape(-1), self.w, self.ws, bias=b, gelu=gelu, residual=residual, out=out)
+
+    def __call__(
+        self,
+        x: torch.Tensor,
+        bias: torch.Tensor | None = None,
+        *,
+        gelu: bool = False,
+        residual: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        from pi05_vllm.ops.int8_gemm import int8_token_quant
+
+        shape = x.shape
+        xq, xs = int8_token_quant(x.reshape(-1, self.k).contiguous())
+        y = self.gemm_q(xq, xs, bias=bias, gelu=gelu, residual=residual, out=out)
+        return y.view(*shape[:-1], self.n) if out is None else y
+
+
+class Int4W4A8Int8Op:
+    """Universal W4A8-INT8 Tensor-Core op (`int4_g128` 4.25-bit weights x dynamic `int8_token` activations).
+
+    Unpacks 4-bit signed nibbles directly to `int8` in registers and runs native `s8 x s8 -> s32` Tensor-Core
+    MMA across Jetson AGX Orin (`sm_87`, 85 TOPS), Ada (`sm_89`), Thor (`sm_110`), and Blackwell (`sm_120`).
+    """
+
+    prequant = "int8_token"
+
+    def __init__(self, codes: torch.Tensor, scales: torch.Tensor, device, bias: torch.Tensor | None = None):
+        n, k = codes.shape
+        self.n, self.k = n, k
+        self.kp = _round_up(k, 128)
+        if self.kp != k:
+            codes = F.pad(codes, (0, self.kp - k))
+            scales = F.pad(scales, (0, (self.kp - k) // 128), value=1.0)
+        self.packed = pack_int4(codes.to(device)).contiguous()
+        self.scales = scales.float().reshape(n, self.kp // 128).contiguous().to(device)
+        self.bias = bias.to(device=device, dtype=torch.bfloat16).contiguous() if bias is not None else None
+        self.nbytes = (
+            self.packed.numel() + self.scales.numel() * 4 + (0 if self.bias is None else self.bias.numel() * 2)
+        )
+
+    def gemm_q(
+        self,
+        xq: torch.Tensor,
+        xs: torch.Tensor,
+        bias: torch.Tensor | None = None,
+        *,
+        gelu: bool = False,
+        residual: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        from pi05_vllm.ops.int8_gemm import int4_w4a8_int8_gemm
+
+        if self.kp != xq.shape[1]:
+            xq = F.pad(xq, (0, self.kp - xq.shape[1]))
+        b = self.bias if bias is None else bias
+        return int4_w4a8_int8_gemm(xq, xs.reshape(-1), self.packed, self.scales, bias=b, gelu=gelu, residual=residual, out=out)
+
+    def __call__(
+        self,
+        x: torch.Tensor,
+        bias: torch.Tensor | None = None,
+        *,
+        gelu: bool = False,
+        residual: torch.Tensor | None = None,
+        out: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        from pi05_vllm.ops.int8_gemm import int8_token_quant
+
+        shape = x.shape
+        xq, xs = int8_token_quant(x.reshape(-1, self.k).contiguous())
+        y = self.gemm_q(xq, xs, bias=bias, gelu=gelu, residual=residual, out=out)
+        return y.view(*shape[:-1], self.n) if out is None else y
+
+
 class VllmNvfp4Op:
     """W4A4 NVFP4: packed E2M1 weights with swizzled E4M3 block scales and the global scale g (alpha = g_x * g_w);
     the activation global scale is computed per call (amax / 2688)."""
@@ -356,8 +477,17 @@ PROVIDERS = {
     ("triton", "int4_g128"): Int4W4A16Op,
     ("best", "int4_g128"): Int4W4A16Op,
     ("w4a16", "int4_g128"): Int4W4A16Op,
+    ("triton", "int8_channel"): Int8W8A8Op,
+    ("best", "int8_channel"): Int8W8A8Op,
+    ("w4a16", "int8_channel"): Int8W8A8Op,
 }
-ACT_OF = {"fp8_channel": "fp8_token", "nvfp4": "nvfp4", "lin4": "fp8_token", "int4_g128": None}
+ACT_OF = {
+    "fp8_channel": "fp8_token",
+    "int8_channel": "int8_token",
+    "nvfp4": "nvfp4",
+    "lin4": "fp8_token",
+    "int4_g128": None,
+}
 
 
 def make_op(provider: str, fmt: str, codes: torch.Tensor, scales: torch.Tensor, info: dict, device):

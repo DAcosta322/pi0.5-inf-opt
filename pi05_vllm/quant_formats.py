@@ -1,22 +1,19 @@
-"""Weight quantisation formats, their storage codes, and GPTQ (Phase 4 of the plan).
+"""Low-bit weight quantization formats, storage codes, RTN, and blockwise GPTQ.
 
-A quantised tensor is (codes, scales): `decode` turns them into float weights as fp32(value) * fp32(block scale),
-rounded once to the target dtype. Fake-quantised weights loaded as bf16 run through the unchanged engine, so the
-quality gates (R1) can screen a precision map before its low-bit kernels exist; the kernel path must reproduce the
-same dequantised values.
+A quantized weight tensor is represented as `(codes, scales)`. `decode()` reconstructs float weights via
+`fp32(value) * fp32(block_scale)`, rounded once to the target dtype. Quality gates can screen artifacts in dequantized
+bf16 (`kernels=fake`) while hardware kernels (`pi05_vllm/ops/`) execute directly on the identical stored codes.
 
-Formats (blocks run along the input dimension K, as the tensor-core block-scaled formats do):
-  fp8_channel  E4M3 values, one fp32 scale per output row (the existing FP8 tier)
-  mxfp8        E4M3 values, blocks of 32 with a power-of-two (E8M0) scale
-  nvfp4        E2M1 values, blocks of 16 with an E4M3 scale times one fp32 scale per tensor
-  mxfp4        E2M1 values, blocks of 32 with a power-of-two (E8M0) scale
-  int4_g128    symmetric int4 in [-8, 7], blocks of 128 with an fp32 scale (weight-only 4-bit GEMMs)
-Codes: int8 2 * value for E2M1 (-12..12), int8 value for int4, the uint8 bit pattern for E4M3.
+Supported weight formats (blocks run along the input dimension `K`):
+  - `fp8_channel` (8.0 bpw):  E4M3 codes (`uint8`), one fp32 scale per output row.
+  - `mxfp8`       (8.25 bpw): E4M3 codes, block size 32, E8M0 power-of-two shared exponent.
+  - `nvfp4`       (4.5 bpw):  FP4 E2M1 codes (`int8` = `2 * value`), block size 16, E4M3 scale * tensor global scale.
+  - `mxfp4`       (4.25 bpw): FP4 E2M1 codes, block size 32, E8M0 power-of-two shared exponent.
+  - `int4_g128`   (4.25 bpw): Symmetric signed `int4` in `[-8, 7]`, block size 128, fp32 group scale (W4A16).
+  - `lin4`        (4.5 bpw):  4-bit E4M3 sub-grid nibbles + 1 base byte per 16 weights + fp32 row scale (W4A8).
 
-gptq(): Frantar et al. 2022 with blockwise lazy updates; block scales are chosen when their block starts, from the
-already error-compensated weights. rtn(): round to nearest, optionally with bias correction from a mean input.
-Activation fake quantisation (act_fake_quant) is dynamic: per token for fp8, per 16-block with a per-call global
-scale for nvfp4.
+Also provides `rtn()` (round-to-nearest with optional mean-input bias correction), `gptq()` (Frantar et al. 2022
+blockwise lazy updates), and `act_fake_quant()` (dynamic per-token FP8 or 16-block NVFP4 activation fake quantization).
 """
 
 from __future__ import annotations
@@ -24,9 +21,25 @@ from __future__ import annotations
 import torch
 
 E4M3_MAX = 448.0
-FORMATS = {"fp8_channel": None, "mxfp8": 32, "nvfp4": 16, "mxfp4": 32, "int4_g128": 128, "lin4": 16}
-BITS = {"fp8_channel": 8.0, "mxfp8": 8.0 + 8 / 32, "nvfp4": 4.0 + 8 / 16, "mxfp4": 4.0 + 8 / 32,
-        "int4_g128": 4.0 + 32 / 128, "lin4": 4.0 + 8 / 16}
+INT8_MAX = 127.0
+FORMATS = {
+    "fp8_channel": None,
+    "int8_channel": None,
+    "mxfp8": 32,
+    "nvfp4": 16,
+    "mxfp4": 32,
+    "int4_g128": 128,
+    "lin4": 16,
+}
+BITS = {
+    "fp8_channel": 8.0,
+    "int8_channel": 8.0,
+    "mxfp8": 8.0 + 8 / 32,
+    "nvfp4": 4.0 + 8 / 16,
+    "mxfp4": 4.0 + 8 / 32,
+    "int4_g128": 4.0 + 32 / 128,
+    "lin4": 4.0 + 8 / 16,
+}
 
 
 def round_e2m1(x: torch.Tensor) -> torch.Tensor:
@@ -59,6 +72,8 @@ def block_scales(w: torch.Tensor, fmt: str, global_scale: torch.Tensor | None = 
     w = w.float()
     if fmt == "fp8_channel":
         return (w.abs().amax(-1, keepdim=True) / E4M3_MAX).clamp(min=1e-12)
+    if fmt == "int8_channel":
+        return (w.abs().amax(-1, keepdim=True) / INT8_MAX).clamp(min=1e-12)
     blk = FORMATS[fmt]
     amax = w.reshape(*w.shape[:-1], -1, blk).abs().amax(-1)
     if fmt == "mxfp8":
@@ -77,6 +92,8 @@ def quantize_values(x: torch.Tensor, fmt: str) -> torch.Tensor:
     """Round already-scaled fp32 values to the element grid of the format (fp32 result)."""
     if fmt in ("fp8_channel", "mxfp8"):
         return round_e4m3(x)
+    if fmt == "int8_channel":
+        return torch.round(x).clamp(-127, 127)
     if fmt in ("nvfp4", "mxfp4"):
         return round_e2m1(x)
     if fmt == "int4_g128":
@@ -101,8 +118,8 @@ def codes_to_values(c: torch.Tensor, fmt: str) -> torch.Tensor:
 
 
 def _expand(scales: torch.Tensor, fmt: str) -> torch.Tensor:
-    """Block scales [..., K / blk] -> per-element [..., K] (fp8_channel: [..., 1] broadcasts)."""
-    if fmt == "fp8_channel":
+    """Block scales [..., K / blk] -> per-element [..., K] (per-channel formats broadcast)."""
+    if fmt in ("fp8_channel", "int8_channel"):
         return scales
     return _repeat_last(scales, FORMATS[fmt])
 
@@ -214,9 +231,12 @@ def act_fake_quant(x: torch.Tensor, fmt: str) -> torch.Tensor:
     if fmt == "fp8_token":
         s = (xf.abs().amax(-1, keepdim=True) / E4M3_MAX).clamp(min=1e-12)
         return (round_e4m3(xf / s) * s).to(x.dtype)
+    if fmt == "int8_token":
+        s = (xf.abs().amax(-1, keepdim=True) / INT8_MAX).clamp(min=1e-8)
+        return (torch.round(xf / s).clamp(-127, 127) * s).to(x.dtype)
     if fmt == "nvfp4":
         k = xf.shape[-1]
         xb = xf.reshape(-1, k)
         s = _repeat_last(block_scales(xb, "nvfp4"), 16)
         return (round_e2m1(xb / s) * s).reshape(x.shape).to(x.dtype)
-    raise ValueError(f"unknown activation format {fmt!r} (fp8_token, nvfp4)")
+    raise ValueError(f"unknown activation format {fmt!r} (fp8_token, int8_token, nvfp4)")

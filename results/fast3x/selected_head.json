@@ -1,0 +1,15 @@
+{
+  "passes": 1,
+  "arch": "9L/12L",
+  "arch_preset": "fast3x_asym",
+  "topology": "asym192",
+  "merge_vit": 3,
+  "img_tokens": 192,
+  "ffn_keep": 8192,
+  "primary_recipe": "q1v_p2",
+  "head": "libero_fast3x_h_fp8",
+  "head_fp8": "libero_fast3x_h_fp8",
+  "head_q4": "libero_fast3x_h",
+  "head_orin": "libero_fast3x_h_orin",
+  "note": "tier_b_asym192_q1v_p2_1pass"
+}

@@ -1,0 +1,1007 @@
+{
+  "schema_version": 1,
+  "budget_usd": 500.0,
+  "topology": "asym192",
+  "created_at": "2026-12-27T12:48:14-05:00",
+  "updated_at": "2026-12-28T01:03:52-0500",
+  "spent_usd": 108.34,
+  "by_run_usd": {
+    "fast2x_preflight_modal": 0.7,
+    "fast2x_preflight2_modal": 0.27,
+    "fast2x_all_run1_modal": 12.75,
+    "fast2x_all_run2_modal": 12.91,
+    "fast2x_all_run3_modal": 8.09,
+    "fast2x_libero_wise_modal": 18.81,
+    "fast2x_all_modal": 51.91
+  },
+  "by_gpu_usd": {
+    "cpu": 0.07,
+    "rtx": 1.88,
+    "l40s": 0.43,
+    "l4": 0.17,
+    "b200": 82.71,
+    "rtxw": 20.18
+  },
+  "steps": {
+    "fast2x_preflight__aot_check": {
+      "stage": "fast2x_preflight",
+      "step": "aot_check",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 143,
+      "actual_usd": 0.01
+    },
+    "fast2x_preflight__proto_export": {
+      "stage": "fast2x_preflight",
+      "step": "proto_export",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 98,
+      "actual_usd": 0.11
+    },
+    "fast2x_preflight__proto_rtx": {
+      "stage": "fast2x_preflight",
+      "step": "proto_rtx",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 161,
+      "actual_usd": 0.18
+    },
+    "fast2x_preflight__proto_l40s": {
+      "stage": "fast2x_preflight",
+      "step": "proto_l40s",
+      "gpu": "l40s",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 161,
+      "actual_usd": 0.09
+    },
+    "fast2x_preflight__proto_l4": {
+      "stage": "fast2x_preflight",
+      "step": "proto_l4",
+      "gpu": "l4",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 161,
+      "actual_usd": 0.04
+    },
+    "fast2x_preflight__proto_roofline": {
+      "stage": "fast2x_preflight",
+      "step": "proto_roofline",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 22,
+      "actual_usd": 0.0
+    },
+    "fast2x_preflight__gate_preflight": {
+      "stage": "fast2x_preflight",
+      "step": "gate_preflight",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 17,
+      "actual_usd": 0.0
+    },
+    "fast2x_preflight__proto_export_2": {
+      "stage": "fast2x_preflight",
+      "step": "proto_export",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 90,
+      "actual_usd": 0.1
+    },
+    "fast2x_preflight__proto_rtx_2": {
+      "stage": "fast2x_preflight",
+      "step": "proto_rtx",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 94,
+      "actual_usd": 0.1
+    },
+    "fast2x_preflight__proto_l40s_2": {
+      "stage": "fast2x_preflight",
+      "step": "proto_l40s",
+      "gpu": "l40s",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 94,
+      "actual_usd": 0.05
+    },
+    "fast2x_preflight__proto_l4_2": {
+      "stage": "fast2x_preflight",
+      "step": "proto_l4",
+      "gpu": "l4",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 94,
+      "actual_usd": 0.02
+    },
+    "fast2x_preflight__proto_roofline_2": {
+      "stage": "fast2x_preflight",
+      "step": "proto_roofline",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 20,
+      "actual_usd": 0.0
+    },
+    "fast2x_preflight__gate_preflight_2": {
+      "stage": "fast2x_preflight",
+      "step": "gate_preflight",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 20,
+      "actual_usd": 0.0
+    },
+    "fast2x_preflight__scorecard": {
+      "stage": "fast2x_preflight",
+      "step": "scorecard",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 13,
+      "actual_usd": 0.0
+    },
+    "fast2x_preflight2__aot_check": {
+      "stage": "fast2x_preflight2",
+      "step": "aot_check",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 229,
+      "actual_usd": 0.02
+    },
+    "fast2x_preflight2__proto_export": {
+      "stage": "fast2x_preflight2",
+      "step": "proto_export",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 74,
+      "actual_usd": 0.08
+    },
+    "fast2x_preflight2__proto_rtx": {
+      "stage": "fast2x_preflight2",
+      "step": "proto_rtx",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 92,
+      "actual_usd": 0.1
+    },
+    "fast2x_preflight2__proto_l40s": {
+      "stage": "fast2x_preflight2",
+      "step": "proto_l40s",
+      "gpu": "l40s",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 92,
+      "actual_usd": 0.05
+    },
+    "fast2x_preflight2__proto_l4": {
+      "stage": "fast2x_preflight2",
+      "step": "proto_l4",
+      "gpu": "l4",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 92,
+      "actual_usd": 0.02
+    },
+    "fast2x_preflight2__proto_roofline": {
+      "stage": "fast2x_preflight2",
+      "step": "proto_roofline",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 17,
+      "actual_usd": 0.0
+    },
+    "fast2x_preflight2__gate_preflight": {
+      "stage": "fast2x_preflight2",
+      "step": "gate_preflight",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 13,
+      "actual_usd": 0.0
+    },
+    "fast2x_preflight2__scorecard": {
+      "stage": "fast2x_preflight2",
+      "step": "scorecard",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 12,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run1__distill_libero_s1": {
+      "stage": "fast2x_all_run1",
+      "step": "distill_libero_s1",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 7242.0,
+      "actual_usd": 12.57
+    },
+    "fast2x_all_run1__qat_libero_s2": {
+      "stage": "fast2x_all_run1",
+      "step": "qat_libero_s2",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 45,
+      "actual_usd": 0.08
+    },
+    "fast2x_all_run1__calib_libero": {
+      "stage": "fast2x_all_run1",
+      "step": "calib_libero",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 12,
+      "actual_usd": 0.01
+    },
+    "fast2x_all_run1__head_libero_q4a8": {
+      "stage": "fast2x_all_run1",
+      "step": "head_libero_q4a8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 12,
+      "actual_usd": 0.02
+    },
+    "fast2x_all_run1__head_libero_fp8": {
+      "stage": "fast2x_all_run1",
+      "step": "head_libero_fp8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 12,
+      "actual_usd": 0.02
+    },
+    "fast2x_all_run1__head_libero_orin": {
+      "stage": "fast2x_all_run1",
+      "step": "head_libero_orin",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 12,
+      "actual_usd": 0.02
+    },
+    "fast2x_all_run1__lib_2x_smoke": {
+      "stage": "fast2x_all_run1",
+      "step": "lib_2x_smoke",
+      "gpu": "rtxw",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 2,
+      "elapsed_s": 15,
+      "actual_usd": 0.02
+    },
+    "fast2x_all_run1__gate_smoke": {
+      "stage": "fast2x_all_run1",
+      "step": "gate_smoke",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 15,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run1__scorecard": {
+      "stage": "fast2x_all_run1",
+      "step": "scorecard",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 13,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run2__qat_libero_s2": {
+      "stage": "fast2x_all_run2",
+      "step": "qat_libero_s2",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 2754.0,
+      "actual_usd": 4.78
+    },
+    "fast2x_all_run2__calib_libero": {
+      "stage": "fast2x_all_run2",
+      "step": "calib_libero",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 102,
+      "actual_usd": 0.11
+    },
+    "fast2x_all_run2__head_libero_q4a8": {
+      "stage": "fast2x_all_run2",
+      "step": "head_libero_q4a8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1488.0,
+      "actual_usd": 2.58
+    },
+    "fast2x_all_run2__head_libero_fp8": {
+      "stage": "fast2x_all_run2",
+      "step": "head_libero_fp8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1572.0,
+      "actual_usd": 2.73
+    },
+    "fast2x_all_run2__head_libero_orin": {
+      "stage": "fast2x_all_run2",
+      "step": "head_libero_orin",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1524.0,
+      "actual_usd": 2.65
+    },
+    "fast2x_all_run2__lib_2x_smoke": {
+      "stage": "fast2x_all_run2",
+      "step": "lib_2x_smoke",
+      "gpu": "rtxw",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 45,
+      "actual_usd": 0.06
+    },
+    "fast2x_all_run2__gate_smoke": {
+      "stage": "fast2x_all_run2",
+      "step": "gate_smoke",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 1,
+      "elapsed_s": 15,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run2__scorecard": {
+      "stage": "fast2x_all_run2",
+      "step": "scorecard",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 15,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run3__lib_2x_smoke": {
+      "stage": "fast2x_all_run3",
+      "step": "lib_2x_smoke",
+      "gpu": "rtxw",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 105,
+      "actual_usd": 0.13
+    },
+    "fast2x_all_run3__gate_smoke": {
+      "stage": "fast2x_all_run3",
+      "step": "gate_smoke",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 14,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run3__lib_2x_clean": {
+      "stage": "fast2x_all_run3",
+      "step": "lib_2x_clean",
+      "gpu": "rtxw",
+      "shards": 8,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 388.0,
+      "actual_usd": 3.97
+    },
+    "fast2x_all_run3__ni_2x_clean": {
+      "stage": "fast2x_all_run3",
+      "step": "ni_2x_clean",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 19,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run3__lib_2x_pert_cand": {
+      "stage": "fast2x_all_run3",
+      "step": "lib_2x_pert_cand",
+      "gpu": "rtxw",
+      "shards": 4,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 458.5,
+      "actual_usd": 2.34
+    },
+    "fast2x_all_run3__ni_2x_pert": {
+      "stage": "fast2x_all_run3",
+      "step": "ni_2x_pert",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 15,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run3__bench_2x_rtx": {
+      "stage": "fast2x_all_run3",
+      "step": "bench_2x_rtx",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 120,
+      "actual_usd": 0.13
+    },
+    "fast2x_all_run3__bench_2x_l40s": {
+      "stage": "fast2x_all_run3",
+      "step": "bench_2x_l40s",
+      "gpu": "l40s",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 120,
+      "actual_usd": 0.07
+    },
+    "fast2x_all_run3__bench_2x_l4": {
+      "stage": "fast2x_all_run3",
+      "step": "bench_2x_l4",
+      "gpu": "l4",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 120,
+      "actual_usd": 0.03
+    },
+    "fast2x_all_run3__roofline_2x": {
+      "stage": "fast2x_all_run3",
+      "step": "roofline_2x",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 14,
+      "actual_usd": 0.0
+    },
+    "fast2x_all_run3__distill_droid_s1": {
+      "stage": "fast2x_all_run3",
+      "step": "distill_droid_s1",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "stopped_early",
+      "returncode": -1,
+      "elapsed_s": 757.0,
+      "actual_usd": 1.31
+    },
+    "fast2x_libero_wise__wise_merge_libero": {
+      "stage": "fast2x_libero_wise",
+      "step": "wise_merge_libero",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 65,
+      "actual_usd": 0.01
+    },
+    "fast2x_libero_wise__qat_libero_s2a": {
+      "stage": "fast2x_libero_wise",
+      "step": "qat_libero_s2a",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 966.0,
+      "actual_usd": 1.68
+    },
+    "fast2x_libero_wise__qat_libero_s2": {
+      "stage": "fast2x_libero_wise",
+      "step": "qat_libero_s2",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1554.0,
+      "actual_usd": 2.7
+    },
+    "fast2x_libero_wise__calib_libero": {
+      "stage": "fast2x_libero_wise",
+      "step": "calib_libero",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 106,
+      "actual_usd": 0.12
+    },
+    "fast2x_libero_wise__head_libero_q4a8": {
+      "stage": "fast2x_libero_wise",
+      "step": "head_libero_q4a8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1320.0,
+      "actual_usd": 2.29
+    },
+    "fast2x_libero_wise__head_libero_fp8": {
+      "stage": "fast2x_libero_wise",
+      "step": "head_libero_fp8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1326.0,
+      "actual_usd": 2.3
+    },
+    "fast2x_libero_wise__head_libero_orin": {
+      "stage": "fast2x_libero_wise",
+      "step": "head_libero_orin",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1530.0,
+      "actual_usd": 2.66
+    },
+    "fast2x_libero_wise__lib_2x_smoke": {
+      "stage": "fast2x_libero_wise",
+      "step": "lib_2x_smoke",
+      "gpu": "rtxw",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 407,
+      "actual_usd": 0.52
+    },
+    "fast2x_libero_wise__gate_smoke": {
+      "stage": "fast2x_libero_wise",
+      "step": "gate_smoke",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 20,
+      "actual_usd": 0.0
+    },
+    "fast2x_libero_wise__lib_2x_clean": {
+      "stage": "fast2x_libero_wise",
+      "step": "lib_2x_clean",
+      "gpu": "rtxw",
+      "shards": 8,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 395.8,
+      "actual_usd": 4.04
+    },
+    "fast2x_libero_wise__ni_2x_clean": {
+      "stage": "fast2x_libero_wise",
+      "step": "ni_2x_clean",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 13,
+      "actual_usd": 0.0
+    },
+    "fast2x_libero_wise__lib_2x_pert_cand": {
+      "stage": "fast2x_libero_wise",
+      "step": "lib_2x_pert_cand",
+      "gpu": "rtxw",
+      "shards": 4,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 457.0,
+      "actual_usd": 2.34
+    },
+    "fast2x_libero_wise__ni_2x_pert": {
+      "stage": "fast2x_libero_wise",
+      "step": "ni_2x_pert",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 17,
+      "actual_usd": 0.0
+    },
+    "fast2x_libero_wise__bench_2x_rtx": {
+      "stage": "fast2x_libero_wise",
+      "step": "bench_2x_rtx",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 85,
+      "actual_usd": 0.09
+    },
+    "fast2x_libero_wise__bench_2x_l40s": {
+      "stage": "fast2x_libero_wise",
+      "step": "bench_2x_l40s",
+      "gpu": "l40s",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 85,
+      "actual_usd": 0.05
+    },
+    "fast2x_libero_wise__bench_2x_l4": {
+      "stage": "fast2x_libero_wise",
+      "step": "bench_2x_l4",
+      "gpu": "l4",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 84,
+      "actual_usd": 0.02
+    },
+    "fast2x_libero_wise__roofline_2x": {
+      "stage": "fast2x_libero_wise",
+      "step": "roofline_2x",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 12,
+      "actual_usd": 0.0
+    },
+    "fast2x_libero_wise__scorecard": {
+      "stage": "fast2x_libero_wise",
+      "step": "scorecard",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 14,
+      "actual_usd": 0.0
+    },
+    "fast2x_all__distill_libero_s1_aug": {
+      "stage": "fast2x_all",
+      "step": "distill_libero_s1_aug",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 3042.0,
+      "actual_usd": 5.28
+    },
+    "fast2x_all__qat_libero_s2": {
+      "stage": "fast2x_all",
+      "step": "qat_libero_s2",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 2142.0,
+      "actual_usd": 3.72
+    },
+    "fast2x_all__calib_libero": {
+      "stage": "fast2x_all",
+      "step": "calib_libero",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 102,
+      "actual_usd": 0.11
+    },
+    "fast2x_all__head_libero_q4a8": {
+      "stage": "fast2x_all",
+      "step": "head_libero_q4a8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1542.0,
+      "actual_usd": 2.68
+    },
+    "fast2x_all__head_libero_fp8": {
+      "stage": "fast2x_all",
+      "step": "head_libero_fp8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1524.0,
+      "actual_usd": 2.65
+    },
+    "fast2x_all__head_libero_orin": {
+      "stage": "fast2x_all",
+      "step": "head_libero_orin",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1446.0,
+      "actual_usd": 2.51
+    },
+    "fast2x_all__lib_2x_smoke": {
+      "stage": "fast2x_all",
+      "step": "lib_2x_smoke",
+      "gpu": "rtxw",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 252,
+      "actual_usd": 0.32
+    },
+    "fast2x_all__gate_smoke": {
+      "stage": "fast2x_all",
+      "step": "gate_smoke",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 18,
+      "actual_usd": 0.0
+    },
+    "fast2x_all__lib_2x_clean": {
+      "stage": "fast2x_all",
+      "step": "lib_2x_clean",
+      "gpu": "rtxw",
+      "shards": 8,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 402.6,
+      "actual_usd": 4.12
+    },
+    "fast2x_all__ni_2x_clean": {
+      "stage": "fast2x_all",
+      "step": "ni_2x_clean",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 19,
+      "actual_usd": 0.0
+    },
+    "fast2x_all__lib_2x_pert_cand": {
+      "stage": "fast2x_all",
+      "step": "lib_2x_pert_cand",
+      "gpu": "rtxw",
+      "shards": 4,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 453.5,
+      "actual_usd": 2.32
+    },
+    "fast2x_all__ni_2x_pert": {
+      "stage": "fast2x_all",
+      "step": "ni_2x_pert",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 18,
+      "actual_usd": 0.0
+    },
+    "fast2x_all__bench_2x_rtx": {
+      "stage": "fast2x_all",
+      "step": "bench_2x_rtx",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 87,
+      "actual_usd": 0.1
+    },
+    "fast2x_all__bench_2x_l40s": {
+      "stage": "fast2x_all",
+      "step": "bench_2x_l40s",
+      "gpu": "l40s",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 87,
+      "actual_usd": 0.05
+    },
+    "fast2x_all__bench_2x_l4": {
+      "stage": "fast2x_all",
+      "step": "bench_2x_l4",
+      "gpu": "l4",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 87,
+      "actual_usd": 0.02
+    },
+    "fast2x_all__roofline_2x": {
+      "stage": "fast2x_all",
+      "step": "roofline_2x",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 16,
+      "actual_usd": 0.0
+    },
+    "fast2x_all__distill_droid_s1": {
+      "stage": "fast2x_all",
+      "step": "distill_droid_s1",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 7266.0,
+      "actual_usd": 12.62
+    },
+    "fast2x_all__distill_droid_s1_aug": {
+      "stage": "fast2x_all",
+      "step": "distill_droid_s1_aug",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 2442.0,
+      "actual_usd": 4.24
+    },
+    "fast2x_all__qat_droid_s2": {
+      "stage": "fast2x_all",
+      "step": "qat_droid_s2",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 2166.0,
+      "actual_usd": 3.76
+    },
+    "fast2x_all__calib_droid": {
+      "stage": "fast2x_all",
+      "step": "calib_droid",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 84,
+      "actual_usd": 0.09
+    },
+    "fast2x_all__head_droid_q4a8": {
+      "stage": "fast2x_all",
+      "step": "head_droid_q4a8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1626.0,
+      "actual_usd": 2.82
+    },
+    "fast2x_all__head_droid_fp8": {
+      "stage": "fast2x_all",
+      "step": "head_droid_fp8",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 1722.0,
+      "actual_usd": 2.99
+    },
+    "fast2x_all__head_droid_orin": {
+      "stage": "fast2x_all",
+      "step": "head_droid_orin",
+      "gpu": "b200",
+      "shards": 1,
+      "status": "failed",
+      "returncode": 124,
+      "elapsed_s": 552.0,
+      "actual_usd": 0.96
+    },
+    "fast2x_all__bench_droid_rtx": {
+      "stage": "fast2x_all",
+      "step": "bench_droid_rtx",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 150,
+      "actual_usd": 0.17
+    },
+    "fast2x_all__bench_droid_l40s": {
+      "stage": "fast2x_all",
+      "step": "bench_droid_l40s",
+      "gpu": "l40s",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 150,
+      "actual_usd": 0.08
+    },
+    "fast2x_all__bench_droid_l4": {
+      "stage": "fast2x_all",
+      "step": "bench_droid_l4",
+      "gpu": "l4",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 150,
+      "actual_usd": 0.03
+    },
+    "fast2x_all__r1_test9_droid": {
+      "stage": "fast2x_all",
+      "step": "r1_test9_droid",
+      "gpu": "rtx",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 254,
+      "actual_usd": 0.28
+    },
+    "fast2x_all__score_r1_test9_droid": {
+      "stage": "fast2x_all",
+      "step": "score_r1_test9_droid",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 20,
+      "actual_usd": 0.0
+    },
+    "fast2x_all__scorecard": {
+      "stage": "fast2x_all",
+      "step": "scorecard",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 14,
+      "actual_usd": 0.0
+    },
+    "orchestrator_cpu_overhead": {
+      "stage": "overhead",
+      "step": "modal_cpu_orchestrators",
+      "gpu": "cpu",
+      "shards": 1,
+      "status": "ok",
+      "returncode": 0,
+      "elapsed_s": 36000.0,
+      "actual_usd": 3.0
+    }
+  }
+}

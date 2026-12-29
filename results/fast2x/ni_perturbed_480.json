@@ -1,0 +1,96 @@
+{
+ "ref": "results/r2_libero_j1_pert/ref",
+ "arm": "results/fast2x/r2_libero_pert/tokens-asym192+merge-vit_3+prop-both+weights-q4a8_v_libero_fast2x+kernels-triton+depth-skip_2+head-libero_fast2x_h+head_dtype-bf16",
+ "pairs": 480,
+ "unpaired": {
+  "ref": 0,
+  "arm": 0
+ },
+ "alpha": 0.05,
+ "margin": 0.02,
+ "success": {
+  "margin": 0.02,
+  "estimate": 0.020833333333333332,
+  "se": 0.01403805828376028,
+  "lower_normal": -0.0022572177500659145,
+  "lower_bootstrap": -0.0020833333333333337,
+  "pass": true
+ },
+ "pass": true,
+ "overall": {
+  "pairs": 480,
+  "ref_success": 0.9166666666666666,
+  "arm_success": 0.9375,
+  "difference": 0.020833333333333332,
+  "se": 0.01403805828376028,
+  "only_ref_succeeds": 18,
+  "only_arm_succeeds": 28
+ },
+ "by_perturbation": {
+  "blur": {
+   "pairs": 80,
+   "ref_success": 0.9,
+   "arm_success": 0.9375,
+   "difference": 0.0375,
+   "se": 0.03503824441133675,
+   "only_ref_succeeds": 3,
+   "only_arm_succeeds": 6
+  },
+  "brightness": {
+   "pairs": 80,
+   "ref_success": 0.925,
+   "arm_success": 0.9375,
+   "difference": 0.0125,
+   "se": 0.034395286221889684,
+   "only_ref_succeeds": 3,
+   "only_arm_succeeds": 4
+  },
+  "contrast": {
+   "pairs": 80,
+   "ref_success": 0.9375,
+   "arm_success": 0.925,
+   "difference": -0.0125,
+   "se": 0.033071891388307385,
+   "only_ref_succeeds": 4,
+   "only_arm_succeeds": 3
+  },
+  "crop": {
+   "pairs": 80,
+   "ref_success": 0.9125,
+   "arm_success": 0.925,
+   "difference": 0.0125,
+   "se": 0.03689996128530683,
+   "only_ref_succeeds": 4,
+   "only_arm_succeeds": 5
+  },
+  "jpeg": {
+   "pairs": 80,
+   "ref_success": 0.9,
+   "arm_success": 0.9375,
+   "difference": 0.0375,
+   "se": 0.034395286221889684,
+   "only_ref_succeeds": 2,
+   "only_arm_succeeds": 5
+  },
+  "noise": {
+   "pairs": 80,
+   "ref_success": 0.925,
+   "arm_success": 0.9625,
+   "difference": 0.0375,
+   "se": 0.0337400779065914,
+   "only_ref_succeeds": 2,
+   "only_arm_succeeds": 5
+  }
+ },
+ "by_suite": {
+  "libero_10": {
+   "pairs": 480,
+   "ref_success": 0.9166666666666666,
+   "arm_success": 0.9375,
+   "difference": 0.020833333333333332,
+   "se": 0.01403805828376028,
+   "only_ref_succeeds": 18,
+   "only_arm_succeeds": 28
+  }
+ }
+}

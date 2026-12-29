@@ -7,7 +7,11 @@ sum |J|; no graph reads free memory, bench/lane_poison.py.) In one process, on d
   - eager with one element of h1 moved by one bf16 step, or one entry of x_t by one fp32 step (how far does a last-bit change carry?)
 Each comparison: max |difference| over max |J|, the relative change of sum |J|, and the share of entries that differ.
   python bench/lane_sensitivity.py --out results/check/sensitivity.json"""
-import argparse, json, pathlib, sys
+import argparse
+import json
+import pathlib
+import sys
+
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

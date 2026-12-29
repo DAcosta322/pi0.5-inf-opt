@@ -6,7 +6,11 @@ block of the CUDA caching allocator is filled with 0xFF bytes (NaN in fp32, bf16
 or both; a graph that writes what it reads is unaffected. Then NaNs are looked for at each stage. Run with expandable segments off (free
 blocks of an expandable segment may be unmapped).
   PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False python bench/lane_poison.py --out results/check/poison.json"""
-import argparse, json, pathlib, sys
+import argparse
+import json
+import pathlib
+import sys
+
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

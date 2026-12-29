@@ -149,17 +149,16 @@ class Pi05Torch:
     def vision(self, pixels_u8: torch.Tensor, patches: torch.Tensor | None = None,
                checkpoint: bool = False, pool_at: int | None = None, drop=(),
                par: tuple[int, int] | None = None, prev: list[torch.Tensor] | None = None,
-               record: list[torch.Tensor] | None = None) -> torch.Tensor:
-        """[N, 224, 224, 3] uint8 -> [N, T, 2048] image tokens; `patches` (long [T]) keeps a subset of the 256
-        patches (their own position embeddings), the rest never enter SigLIP. checkpoint: recompute each layer in
-        the backward pass (training through SigLIP). pool_at=K (lever merge=vit:K): the residual stream is averaged
-        over 2x2 patches (fp32) before layer K, so layers K.. run on 64 tokens per image, in pool2's order (8x8 cells,
-        row-major); K = 0 averages the patch and position embeddings. drop: SigLIP layer indices that do not run
-        (lever vitdrop=A:B). par=(A, K): the layers from A on run side by side in groups of K (lever vitpar=A:K): layer
-        j of a group reads x_j and the group's output is x + sum_j (layer_j(x_j) - x_j), summed in fp32. x_j is the
-        group's input x, or with prev (every layer's input on an earlier frame, as a sequential call with record=[]
-        collects them) x + (prev[j] - prev[first layer of the group]): on an unchanged frame that is the sequential
-        model."""
+               record: list[torch.Tensor] | None = None, pool_mode: str = "pool2") -> torch.Tensor:
+        """[N, 224, 224, 3] uint8 -> [N, T, 2048] image tokens (or [N // 2, 192, 2048] when pool_at is set and
+        pool_mode == 'asym192'); `patches` (long [T]) keeps a subset of the 256 patches (their own position
+        embeddings), the rest never enter SigLIP. checkpoint: recompute each layer in the backward pass. pool_at=K
+        (lever merge=vit:K): the residual stream is pooled in fp32 before layer K — either 2x2 per image
+        (pool_mode='pool2', 64 tokens/image) or asymmetric 2-camera pooling (pool_mode='asym192': camera 0 2x2 -> 64
+        tokens, camera 1 1x2 -> 128 tokens, remaining layers run per camera independently). drop: SigLIP layer indices
+        that do not run (lever vitdrop=A:B). par=(A, K): the layers from A on run side by side in groups of K."""
+        if pool_mode not in ("pool2", "asym192"):
+            raise ValueError(f"pool_mode must be 'pool2' or 'asym192', got {pool_mode!r}")
         W, p = self.w, "vision_tower.vision_model.embeddings."
         x = pixels_u8.permute(0, 3, 1, 2).to(self.dtype) / 255.0 * 2.0 - 1.0
         x = F.conv2d(x, W[p + "patch_embedding.weight"], W[p + "patch_embedding.bias"], stride=14)
@@ -176,10 +175,37 @@ class Pi05Torch:
         if prev is not None and (par is None or len(prev) != self.VL):
             raise ValueError(f"prev needs par and one input per SigLIP layer ({self.VL})")
 
-        def layer(i: int, x: torch.Tensor) -> torch.Tensor:
+        def layer(i: int, x_in: torch.Tensor) -> torch.Tensor:
             if checkpoint and torch.is_grad_enabled():
-                return torch.utils.checkpoint.checkpoint(self._vision_layer, i, x, use_reentrant=False)
-            return self._vision_layer(i, x)
+                return torch.utils.checkpoint.checkpoint(self._vision_layer, i, x_in, use_reentrant=False)
+            return self._vision_layer(i, x_in)
+
+        if pool_at is not None and pool_mode == "asym192":
+            if x.shape[0] % 2 != 0:
+                raise ValueError(f"pool_mode='asym192' expects an even number of images (B * 2), got {x.shape[0]}")
+            for i in range(pool_at):
+                if i in drop:
+                    continue
+                if record is not None:
+                    record.append(x)
+                x = layer(i, x)
+            b = x.shape[0] // 2
+            t = x.shape[1]
+            g = int(round(t ** 0.5))
+            if g * g != t or g % 2:
+                raise ValueError(f"{t} tokens are not an even square grid")
+            x2 = x.view(b, 2, t, d)
+            x0 = pool2x2(x2[:, 0])
+            x1 = x2[:, 1].view(b, g, g // 2, 2, d).float().mean(dim=3).reshape(b, g * (g // 2), d).to(x.dtype)
+            for i in range(pool_at, self.VL):
+                if i in drop:
+                    continue
+                x0 = layer(i, x0)
+                x1 = layer(i, x1)
+            p = "vision_tower.vision_model.post_layernorm."
+            x0 = self.lin(F.layer_norm(x0, (d,), W[p + "weight"], W[p + "bias"], 1e-6), "multi_modal_projector", True)
+            x1 = self.lin(F.layer_norm(x1, (d,), W[p + "weight"], W[p + "bias"], 1e-6), "multi_modal_projector", True)
+            return torch.cat([x0, x1], dim=1)
 
         for group in vit_layer_groups(self.VL, par):
             i = group[0]
@@ -294,7 +320,6 @@ class Pi05Torch:
         action row (= number of valid prefix rows for a compact prefix); x [B, S, H, A]; t [B, S]. Returns v
         [B, S, H, A] (and the final pre-projection hidden state [B, S, H, width] if return_hidden). cond [B, width]: added
         to every action row's input embedding (pi05_train/bridge.py)."""
-        W = self.w
         b, s, hz, a = x.shape
         m = b * s
         c = self.time_cond(t.reshape(m))  # [M, width]

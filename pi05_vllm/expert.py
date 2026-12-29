@@ -36,6 +36,7 @@ from pi05_vllm.ops.l2_prefetch import l2_prefetch
 from pi05_vllm.ops.rope_stash import STASH_BLOCK, get_stash, register_stash, rope_stash
 from pi05_vllm.ops.skinny_gemm import (fused_config, gelu_and_mul_m16, linear_m16, linear_rows, qkv_rope_permutation,
                                        rows_splitk_config, skinny_fused, skinny_splitk, splitk_config)
+from pi05_vllm.sampler import PARALLEL_GRID, ParallelSchedule, Schedule, euler, get_schedule
 
 
 def _wshape(w) -> tuple[int, int, int]:
@@ -43,7 +44,6 @@ def _wshape(w) -> tuple[int, int, int]:
     if isinstance(w, torch.Tensor):
         return w.shape[0], w.shape[1], 0
     return w.data.shape[0], w.k, w.wfmt
-from pi05_vllm.sampler import PARALLEL_GRID, ParallelSchedule, Schedule, euler, get_schedule
 
 
 def ada_rms_norm(x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor, eps: float) -> torch.Tensor:
@@ -336,7 +336,7 @@ class Pi05ActionExpert(nn.Module):
         r, hz = xs.shape[:2]
         stash, skv = _stash(self.stash_key), get_stash(self._nodes_key)[0]
         pos = positions.repeat(r)
-        eps, pdl, pf = self.eps, self.pdl, self.prefetch
+        eps, pdl = self.eps, self.pdl
         kw = dict(eps=eps, pdl=pdl, rows_per_cond=hz)
         prefetching = self.prefetch_ctas > 0 and xs.is_cuda
         if prefetching and not prefetched:

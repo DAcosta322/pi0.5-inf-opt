@@ -529,13 +529,17 @@ def main() -> None:
                 if args.calm:  # each dimension's variance across noises, averaged over the frames seen so far
                     seen_var = y[:, :, :8, :robot].var(1).mean(dim=(0, 1))
                     typical = seen_var if typical is None else typical + (seen_var - typical) / min(step + 1 - start, 1000)
-                goal = lambda v: mean_loss(v, y[:, pick][:, :, :-1], robot, typical, args.calm)  # noqa: E731
+                goal = lambda v, y=y, pick=pick, typical=typical: mean_loss(  # noqa: E731
+                    v, y[:, pick][:, :, :-1], robot, typical, args.calm
+                )
             elif args.calm:  # every sample's own error, the calm frames weighted up
                 seen_var = y[:, :, :8, :robot].var(1).mean(dim=(0, 1))
                 typical = seen_var if typical is None else typical + (seen_var - typical) / min(step + 1 - start, 1000)
-                goal = lambda v: calm_loss(v, y[:, pick][:, :, :-1], y, robot, typical, args.calm)  # noqa: E731
+                goal = lambda v, y=y, pick=pick, typical=typical: calm_loss(  # noqa: E731
+                    v, y[:, pick][:, :, :-1], y, robot, typical, args.calm
+                )
             else:
-                goal = lambda v: weighted_mse(v, y[:, pick][:, :, :-1], robot)  # noqa: E731
+                goal = lambda v, y=y, pick=pick: weighted_mse(v, y[:, pick][:, :, :-1], robot)  # noqa: E731
             loss_v = goal(x)
             with torch.no_grad():
                 base = goal(st.start(x_old))

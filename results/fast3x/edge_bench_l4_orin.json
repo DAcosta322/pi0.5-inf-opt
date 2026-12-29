@@ -1,0 +1,91 @@
+{
+  "device": {
+    "name": "NVIDIA L4",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 58,
+    "vram_mb": 22614.2
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/libero_fast3x",
+    "action_horizon": 10,
+    "action_dim": 7,
+    "lossy": "tokens=asym192,weights=q4i8_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_orin,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "8c33a156d992",
+    "arch_profile": {
+      "name": "sm89_l4",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l4.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1456.9,
+    "quant_summary": {
+      "weights": "q4i8_libero_fast3x",
+      "formats": {
+        "int4_g128": 64,
+        "int8_channel": 54
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 14.85,
+  "peak_allocated_mb": 1651.2,
+  "cpu_util_pct_back_to_back": 11.9,
+  "stages_ms": {
+    "vision_embed": 2.933,
+    "prefix": 4.205,
+    "denoise": 1.31,
+    "total": 8.378
+  },
+  "wall_ms": {
+    "n": 250,
+    "mean": 8.766,
+    "p50": 8.729,
+    "p90": 8.972,
+    "p99": 9.51,
+    "p999": 13.509,
+    "max": 14.736
+  },
+  "gpu_ms": {
+    "n": 250,
+    "mean": 8.134,
+    "p50": 8.103,
+    "p90": 8.347,
+    "p99": 8.498,
+    "p999": 12.043,
+    "max": 13.215
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 120,
+    "mean": 7.435,
+    "p50": 7.497,
+    "p90": 7.765,
+    "p99": 8.048,
+    "p999": 8.577,
+    "max": 8.643
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 12.2,
+  "vllm_imported": false
+}

@@ -36,7 +36,7 @@ from torch import nn
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pi05_train.bridge import CELLS, Bridge, BridgeConfig, BridgeNet, cells, uncells  # noqa: E402
+from pi05_train.bridge import CELLS, Bridge, BridgeConfig, BridgeNet, uncells  # noqa: E402
 
 NI, K0 = 512, 12
 

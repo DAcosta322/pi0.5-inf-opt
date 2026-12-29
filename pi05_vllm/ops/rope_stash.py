@@ -165,6 +165,70 @@ def _rope_stash_kv_only_kernel(
     tl.store(dst + HEAD_DIM + tl.arange(0, HEAD_DIM), v, mask=ok)
 
 
+@triton.jit
+def _rope_stash_kv_batch_kernel(
+    kv_in_ptr,
+    pos_ptr,
+    cos_ptr,
+    sin_ptr,
+    kv_out_ptr,
+    kv_in_stride,
+    kv_layer_stride,
+    kv_out_stride,
+    max_pos,
+    num_slots,
+    HEAD_DIM: tl.constexpr,
+    PDL: tl.constexpr = False,
+):
+    """Batched K/V-only prefix tail: rotate and stash K_tail contiguous KV-only layers in one kernel launch."""
+    HALF: tl.constexpr = HEAD_DIM // 2
+    t = tl.program_id(0)
+    layer = tl.program_id(1).to(tl.int64)
+    if PDL:
+        tl.extra.cuda.gdc_launch_dependents()
+        tl.extra.cuda.gdc_wait()
+    pos = tl.load(pos_ptr + t).to(tl.int32)
+    pos = tl.minimum(tl.maximum(pos, 0), max_pos - 1)
+    offs = tl.arange(0, HALF)
+    cos = tl.load(cos_ptr + pos * HALF + offs)
+    sin = tl.load(sin_ptr + pos * HALF + offs)
+    row = kv_in_ptr + t.to(tl.int64) * kv_in_stride + layer * (2 * HEAD_DIM)
+    out_ty = kv_out_ptr.dtype.element_ty
+    k1 = tl.load(row + offs).to(tl.float32)
+    k2 = tl.load(row + HALF + offs).to(tl.float32)
+    ko1 = (k1 * cos - k2 * sin).to(out_ty)
+    ko2 = (k2 * cos + k1 * sin).to(out_ty)
+    v = tl.load(row + HEAD_DIM + tl.arange(0, HEAD_DIM))
+    ok = t < num_slots
+    dst = kv_out_ptr + layer * kv_layer_stride + t.to(tl.int64) * kv_out_stride
+    tl.store(dst + offs, ko1, mask=ok)
+    tl.store(dst + HALF + offs, ko2, mask=ok)
+    tl.store(dst + HEAD_DIM + tl.arange(0, HEAD_DIM), v, mask=ok)
+
+
+def rope_stash_kv_batch(
+    kv_all: torch.Tensor,
+    positions: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    kv_layers: torch.Tensor,
+    head_dim: int,
+    pdl: bool = False,
+) -> None:
+    """Rotate & stash `kv_all [M, n_tail * 2 * head_dim]` into `kv_layers [n_tail, num_slots, 2 * head_dim]` in 1 launch."""
+    num_tokens = kv_all.shape[0]
+    n_tail = kv_layers.shape[0]
+    assert kv_all.shape[1] == n_tail * 2 * head_dim and kv_all.stride(1) == 1
+    assert kv_layers.dtype == kv_all.dtype and kv_layers.shape[2] == 2 * head_dim
+    if num_tokens > 0 and n_tail > 0:
+        _rope_stash_kv_batch_kernel[(num_tokens, n_tail)](
+            kv_all, positions, cos, sin, kv_layers,
+            kv_all.stride(0), kv_layers.stride(0), kv_layers.stride(1),
+            cos.shape[0], kv_layers.shape[1],
+            HEAD_DIM=head_dim, PDL=pdl, num_warps=4, launch_pdl=pdl,
+        )
+
+
 def rope_stash_kv_only(
     kv_in: torch.Tensor,
     positions: torch.Tensor,

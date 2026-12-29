@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import os
 import pathlib
+import sys
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MANIFEST_PATH = ROOT / "results" / "manifest.json"
+_BUNDLED_MANIFEST = pathlib.Path(__file__).resolve().parent / "_data" / "manifest.json"
 
 # Built-in fallback preset definitions when results/manifest.json has not yet been updated for a newly trained run.
 BUILTIN_PRESETS: dict[str, dict[str, Any]] = {
@@ -48,6 +52,78 @@ BUILTIN_PRESETS: dict[str, dict[str, Any]] = {
         "lossy": "weights=q4a8_f_libero_s2,kernels=triton,depth=skip:2,head=j1_libero_h_w4a8f,head_dtype=bf16",
         "description": "4-bit W4A8 LIBERO preset (passed 1,000 clean +1.20 pts and 480 perturbed +3.13 pts paired NI)",
     },
+    "libero-2x": {
+        "engine": "edge",
+        "model": "checkpoints/libero_fast2x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_v_libero_fast2x,kernels=triton,depth=skip:2,head=libero_fast2x_h,head_dtype=bf16",
+        "description": "2x+ fast LIBERO student (10L Gemma/Expert + 14L SigLIP, asym192 merge=vit:3, q4a8_v 0.96 GB; >=2.0x across L40S/L4/Thor)",
+    },
+    "libero-2x-rtx": {
+        "engine": "edge",
+        "model": "checkpoints/libero_fast2x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_libero_fast2x,kernels=best,depth=skip:2,head=libero_fast2x_h_fp8,head_dtype=bf16",
+        "description": "2x+ fast LIBERO student for RTX PRO 6000 (10L/14L asym192, native cuBLAS/Triton FP8 q1v; <=3.6 ms, >=2.25x over a17)",
+    },
+    "libero-2x-orin": {
+        "engine": "edge",
+        "model": "checkpoints/libero_fast2x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q8i4e_libero_fast2x,kernels=triton,depth=skip:2,head=libero_fast2x_h_orin,head_dtype=bf16",
+        "description": "2x+ fast LIBERO student for Jetson AGX Orin SM87 (native W8A8 INT8 Tensor Cores + int4 expert; >=5.5x over jetson-orin)",
+    },
+    "droid-2x": {
+        "engine": "edge",
+        "model": "checkpoints/droid_fast2x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_v_droid_fast2x,kernels=triton,depth=skip:2,head=droid_fast2x_h,head_dtype=bf16",
+        "description": "2x+ fast DROID student (10L Gemma/Expert + 14L SigLIP, asym192 merge=vit:3, q4a8_v 0.96 GB; >=2.0x across L40S/L4/Thor)",
+    },
+    "droid-2x-rtx": {
+        "engine": "edge",
+        "model": "checkpoints/droid_fast2x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_droid_fast2x,kernels=best,depth=skip:2,head=droid_fast2x_h_fp8,head_dtype=bf16",
+        "description": "2x+ fast DROID student for RTX PRO 6000 (10L/14L asym192, native FP8 q1v; >=2.25x over a17)",
+    },
+    "droid-2x-orin": {
+        "engine": "edge",
+        "model": "checkpoints/droid_fast2x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q8i4e_droid_fast2x,kernels=triton,depth=skip:2,head=droid_fast2x_h_orin,head_dtype=bf16",
+        "description": "2x+ fast DROID student for Jetson AGX Orin SM87 (native W8A8 INT8 Tensor Cores + int4 expert; >=5.5x over jetson-orin)",
+    },
+    "libero-3x": {
+        "engine": "edge",
+        "model": "checkpoints/libero_fast3x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_fp8,head_dtype=bf16",
+        "description": "Phase-2 3x+ fast LIBERO student (9L/12L FFN=8192 asym192, 1-pass MeanFlow, Triton FP8 q1v_p2; L40S 3.78 ms 3.71x, L4 7.08 ms 5.09x, Thor 7.1-8.7 ms 4.11x; passed 1,000 clean 93.40% & 480 pert 93.12% NI)",
+    },
+    "libero-3x-rtx": {
+        "engine": "edge",
+        "model": "checkpoints/libero_fast3x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_libero_fast3x,kernels=best,depth=skip:2,head=libero_fast3x_h_fp8,head_dtype=bf16",
+        "description": "Phase-2 3x+ fast LIBERO student for RTX PRO 6000 (9L/12L FFN=8192 asym192, 1-pass MeanFlow, FP8 q1v_p2; 2.28 ms GPU, 3.60x over a17; passed 1,000 clean 93.40% & 480 pert 93.12% NI)",
+    },
+    "libero-3x-orin": {
+        "engine": "edge",
+        "model": "checkpoints/libero_fast3x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_orin,head_dtype=bf16",
+        "description": "Phase-2 3x+ fast LIBERO student for Jetson AGX Orin SM87 (9L/12L FFN=8192 asym192, W4A8-INT8 Tensor Cores q4i8; calibrated 18.3-22.1 ms / 9.16x over jetson-orin; 7.50 ms L4; passed 70-ep closed-loop smoke)",
+    },
+    "droid-3x": {
+        "engine": "edge",
+        "model": "checkpoints/droid_fast3x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_droid_fast3x,kernels=triton,depth=skip:2,head=droid_fast3x_h_fp8,head_dtype=bf16",
+        "description": "Phase-2 3x+ fast DROID student (9L/12L FFN=8192 asym192, 1-pass MeanFlow, Triton FP8 q1v_p2; L40S 3.29 ms 4.26x, L4 6.62 ms 5.44x)",
+    },
+    "droid-3x-rtx": {
+        "engine": "edge",
+        "model": "checkpoints/droid_fast3x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_droid_fast3x,kernels=best,depth=skip:2,head=droid_fast3x_h_fp8,head_dtype=bf16",
+        "description": "Phase-2 3x+ fast DROID student for RTX PRO 6000 (9L/12L FFN=8192 asym192, 1-pass MeanFlow, FP8 q1v_p2; 2.19 ms GPU, 3.73x over a17)",
+    },
+    "droid-3x-orin": {
+        "engine": "edge",
+        "model": "checkpoints/droid_fast3x",
+        "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_droid_fast3x,kernels=triton,depth=skip:2,head=droid_fast3x_h_orin,head_dtype=bf16",
+        "description": "Phase-2 3x+ fast DROID student for Jetson AGX Orin SM87 (9L/12L FFN=8192 asym192, W4A8-INT8 Tensor Cores q4i8; 6.81 ms L4, ~9.2x over jetson-orin)",
+    },
     "a17-fast": {
         "engine": "fast",
         "model": "checkpoints/a14_s2",
@@ -55,6 +131,23 @@ BUILTIN_PRESETS: dict[str, dict[str, Any]] = {
         "description": "Legacy vLLM-loaded fast lane for A17",
     },
 }
+
+
+def project_root() -> pathlib.Path:
+    env_root = os.environ.get("PI05_ROOT")
+    return pathlib.Path(env_root) if env_root else ROOT
+
+
+def default_manifest_path() -> pathlib.Path:
+    env_path = os.environ.get("PI05_MANIFEST_PATH")
+    if env_path:
+        return pathlib.Path(env_path)
+    candidate = project_root() / "results" / "manifest.json"
+    if candidate.exists():
+        return candidate
+    if _BUNDLED_MANIFEST.exists():
+        return _BUNDLED_MANIFEST
+    return candidate
 
 
 def sha256_file(path: pathlib.Path) -> str:
@@ -65,35 +158,108 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def load_manifest(path: pathlib.Path = MANIFEST_PATH) -> dict[str, Any]:
-    if path.exists():
-        data = json.loads(path.read_text())
+def load_manifest(path: pathlib.Path | None = None) -> dict[str, Any]:
+    if path is None:
+        resolved = default_manifest_path()
+    else:
+        resolved = pathlib.Path(path)
+        if resolved == MANIFEST_PATH and not resolved.exists() and _BUNDLED_MANIFEST.exists():
+            resolved = _BUNDLED_MANIFEST
+    if resolved.exists():
+        data = json.loads(resolved.read_text())
         merged = dict(BUILTIN_PRESETS)
         merged.update(data.get("presets", {}))
-        return {**data, "presets": merged}
+        return {**data, "presets": merged, "_manifest_path": str(resolved)}
     return {"schema_version": 1, "presets": dict(BUILTIN_PRESETS)}
 
 
-def resolve_preset(name: str, path: pathlib.Path = MANIFEST_PATH) -> dict[str, Any]:
+def resolve_preset(
+    name: str,
+    path: pathlib.Path | None = None,
+    *,
+    root: pathlib.Path | None = None,
+) -> dict[str, Any]:
     manifest = load_manifest(path)
     presets = manifest["presets"]
     if name not in presets:
         raise KeyError(f"unknown preset {name!r}; available: {sorted(presets)}")
     entry = dict(presets[name])
-    entry["model"] = str(ROOT / entry["model"]) if not pathlib.Path(entry["model"]).is_absolute() else entry["model"]
+    base = project_root() if root is None else pathlib.Path(root)
+    entry["model"] = str(base / entry["model"]) if not pathlib.Path(entry["model"]).is_absolute() else entry["model"]
     return entry
 
 
-def verify_preset_files(name: str, path: pathlib.Path = MANIFEST_PATH) -> list[str]:
-    """Verify SHA-256 digests recorded in manifest.json for preset `name`; returns a list of error strings (empty = ok)."""
-    entry = resolve_preset(name, path)
+def verify_preset_files(
+    name: str,
+    path: pathlib.Path | None = None,
+    *,
+    root: pathlib.Path | None = None,
+) -> list[str]:
+    """Verify SHA-256 digests recorded in manifest.json for preset `name`; returns a list of error strings (empty = ok).
+
+    Refuses to silently pass presets with no recorded sha256 digests, and checks paired `.safetensors` files for
+    quantization metadata artifacts under `results/quant/`.
+    """
+    entry = resolve_preset(name, path, root=root)
+    digests = entry.get("sha256")
+    if not digests:
+        return [f"preset {name!r} has no sha256 digests recorded in manifest"]
+    base = project_root() if root is None else pathlib.Path(root)
     errors: list[str] = []
-    for rel, expected in entry.get("sha256", {}).items():
-        p = ROOT / rel if not pathlib.Path(rel).is_absolute() else pathlib.Path(rel)
+    for rel, expected in digests.items():
+        p = base / rel if not pathlib.Path(rel).is_absolute() else pathlib.Path(rel)
         if not p.exists():
             errors.append(f"missing artifact: {p}")
             continue
         got = sha256_file(p)
         if got != expected:
             errors.append(f"digest mismatch for {rel}: expected {expected[:12]}, got {got[:12]}")
+            continue
+        if rel.endswith(".json") and "quant" in pathlib.Path(rel).parts:
+            st = p.with_suffix(".safetensors")
+            if not st.exists():
+                errors.append(f"missing quant weights tensor file: {st}")
     return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Inspect and verify π0.5 preset artifacts.")
+    p.add_argument("--list", action="store_true", help="list available presets")
+    p.add_argument("--verify", metavar="PRESET", default=None, help="verify SHA-256 digests for PRESET")
+    p.add_argument("--manifest", type=pathlib.Path, default=None, help="override manifest.json path")
+    p.add_argument("--root", type=pathlib.Path, default=None, help="override project/artifact root directory")
+    p.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
+    args = p.parse_args(argv)
+
+    if args.verify is not None:
+        try:
+            errs = verify_preset_files(args.verify, path=args.manifest, root=args.root)
+        except KeyError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps({"preset": args.verify, "ok": not errs, "errors": errs}, indent=2))
+        elif errs:
+            print(f"FAIL {args.verify}:", file=sys.stderr)
+            for err in errs:
+                print(f"  - {err}", file=sys.stderr)
+        else:
+            print(f"OK {args.verify}")
+        return 1 if errs else 0
+
+    manifest = load_manifest(args.manifest)
+    presets = manifest["presets"]
+    if args.json:
+        print(json.dumps(presets, indent=2, sort_keys=True))
+    else:
+        for name in sorted(presets):
+            entry = presets[name]
+            status = entry.get("status", "-")
+            engine = entry.get("engine", "-")
+            desc = entry.get("description", "")
+            print(f"{name:14s} [{engine:4s}] ({status}) {desc}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

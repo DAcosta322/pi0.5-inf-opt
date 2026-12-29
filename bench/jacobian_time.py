@@ -114,7 +114,8 @@ def main() -> None:
             F.linear((x1.flatten() - d0)[None], Jb)
         torch.cuda.synchronize()
         res[f"{name}; the product on a call, ms"] = round((time.perf_counter() - a) * 2, 4)
-        del state, act, J, Jb
+        state = act = None
+        del J, Jb
         torch.cuda.empty_cache()
         state, act = build(path, pooled, torch.float32)
         with torch.no_grad():
@@ -123,7 +124,7 @@ def main() -> None:
                 fd = (act(x0 + 0.1 * (x1 - x0), k, b["ids"], noise) - act(x0 - 0.1 * (x1 - x0), k, b["ids"], noise))[0] / 0.2
                 want = (fd @ basis[:, :r]).cpu()
                 res[f"{name}; layer {k}, {r} directions; J against fp32 differences, relative"] = round(float((got - want).norm() / want.norm()), 4)
-        del state, act
+        state = act = None
         torch.cuda.empty_cache()
         print({k: v for k, v in res.items() if "relative" in k or "product" in k}, flush=True)
     pathlib.Path(args.out).write_text(json.dumps(res, indent=1))

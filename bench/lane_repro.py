@@ -4,7 +4,11 @@ found today's lane's lin1 0.0044 off on 4 dev frames, base exact.) As scripts/r1
 --limit frames, 64 samples, the same noise), --reps times in one process, with today's lane (--impl new) or the one committed at 5bbda6c
 (--impl head, bench/_lane_head.py). Also, for sample 0 of each frame, a checksum of every stage: h1, the Gram matrix, u, J, coef.
   python bench/lane_repro.py --impl new --out results/check/repro_new.json"""
-import argparse, json, pathlib, sys, time
+import argparse
+import json
+import pathlib
+import sys
+
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

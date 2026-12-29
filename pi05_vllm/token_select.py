@@ -20,17 +20,19 @@ import re
 
 import torch
 
-SPEC = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2")
+SPEC = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2|asym192")
 COVERAGE_SIGMA = 2.0
 
 
 def parse(tokens: str) -> tuple[str, int | None, int]:
-    """(kind, N, exterior percent) for a selector spec; N is None for pool2."""
+    """(kind, N, exterior percent) for a selector spec; N is None for pool2 / asym192."""
     m = SPEC.fullmatch(tokens)
     if m is None:
         raise ValueError(f"not a selector spec: {tokens!r}")
     if tokens == "pool2":
         return "pool2", None, 50
+    if tokens == "asym192":
+        return "asym192", None, 33
     share = int(m.group(3)) if m.group(3) else 50
     if not 0 <= share <= 100:
         raise ValueError(f"{tokens}: exterior share must be a percentage")
@@ -93,6 +95,67 @@ def pool2(feats: torch.Tensor, num_cameras: int, rows: int, cols: int) -> torch.
     x = feats.view(num_cameras, rows, cols, d)[:, : rows // 2 * 2, : cols // 2 * 2]
     x = x.reshape(num_cameras, rows // 2, 2, cols // 2, 2, d).float().mean(dim=(2, 4))
     return x.reshape(-1, d).to(feats.dtype)
+
+
+def asym192_pool(feats: torch.Tensor, grid: int = 16) -> torch.Tensor:
+    """Asymmetric 2-camera spatial pooling: exterior camera 0 uses 2x2 mean (64 tokens on 16x16), wrist camera 1 uses
+    1x2 horizontal-pair mean (128 tokens on 16x16) -> 192 total image tokens.
+
+    Supports both flat `[2 * grid * grid, d]` (EdgeEngine) and batched `[B, 2, grid * grid, d]` (Pi05Torch) tensors.
+    """
+    if grid % 2:
+        raise ValueError(f"asym192_pool requires an even grid, got grid={grid}")
+    per = grid * grid
+    d = feats.shape[-1]
+    if feats.dim() == 2:
+        if feats.shape[0] != 2 * per:
+            raise ValueError(f"asym192_pool expected {2 * per} rows for grid={grid}, got {feats.shape[0]}")
+        c0 = feats[:per].view(grid // 2, 2, grid // 2, 2, d).float().mean(dim=(1, 3)).reshape(-1, d)
+        c1 = feats[per:].view(grid, grid // 2, 2, d).float().mean(dim=2).reshape(-1, d)
+        return torch.cat([c0, c1], dim=0).to(feats.dtype)
+    if feats.dim() == 4 and feats.shape[1] == 2 and feats.shape[2] == per:
+        b = feats.shape[0]
+        c0 = feats[:, 0].view(b, grid // 2, 2, grid // 2, 2, d).float().mean(dim=(2, 4)).reshape(b, -1, d)
+        c1 = feats[:, 1].view(b, grid, grid // 2, 2, d).float().mean(dim=3).reshape(b, -1, d)
+        return torch.cat([c0, c1], dim=1).to(feats.dtype)
+    raise ValueError(f"asym192_pool expected [2*{per}, d] or [B, 2, {per}, d], got {tuple(feats.shape)}")
+
+
+def merged_image_positions(tokens_mode: str, num_cameras: int = 2, grid: int = 16) -> list[int]:
+    """Original patch RoPE positions for pooled image tokens (`pool2` or `asym192`)."""
+    if grid % 2:
+        raise ValueError(f"merged_image_positions requires an even grid, got grid={grid}")
+    per = grid * grid
+    if tokens_mode == "pool2":
+        return [c * per + y * grid + x for c in range(num_cameras) for y in range(0, grid, 2) for x in range(0, grid, 2)]
+    if tokens_mode == "asym192":
+        if num_cameras != 2:
+            raise ValueError(f"asym192 requires 2 cameras, got num_cameras={num_cameras}")
+        c0 = [y * grid + x for y in range(0, grid, 2) for x in range(0, grid, 2)]
+        c1 = [per + y * grid + x for y in range(grid) for x in range(0, grid, 2)]
+        return c0 + c1
+    raise ValueError(f"unsupported merged tokens_mode: {tokens_mode!r}")
+
+
+def merged_key_bias_tiers(
+    tokens_mode: str, num_cameras: int = 2, grid: int = 16
+) -> tuple[tuple[int, float], tuple[int, float]]:
+    """Two-tier proportional attention key bias specification `((n1, bias1), (n2, bias2))` in natural log units.
+
+    Keys `[0, n1)` receive `+bias1`; keys `[n1, n2)` receive `+bias2` (when `n2 > 0`).
+    """
+    from pi05_vllm.lossy import PROP_BIAS, PROP_BIAS_2
+
+    if grid % 2:
+        raise ValueError(f"merged_key_bias_tiers requires an even grid, got grid={grid}")
+    q = (grid // 2) * (grid // 2)
+    if tokens_mode == "pool2":
+        return (num_cameras * q, PROP_BIAS), (0, 0.0)
+    if tokens_mode == "asym192":
+        if num_cameras != 2:
+            raise ValueError(f"asym192 requires 2 cameras, got num_cameras={num_cameras}")
+        return (q, PROP_BIAS), (q + grid * (grid // 2), PROP_BIAS_2)
+    raise ValueError(f"unsupported merged tokens_mode: {tokens_mode!r}")
 
 
 def spatial_kernel(rows: int, cols: int, sigma: float, device=None) -> torch.Tensor:

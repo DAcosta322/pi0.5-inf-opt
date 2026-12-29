@@ -5,7 +5,11 @@ One prepare() as a run makes it (frame 3 of dev's bridge arm, sample 0; this com
 expert backward and the prefix backward again outside the graphs, on the same inputs, with every compiled op, FP8 product, quantisation and
 plain op in fast_vjp.py logged (output checksums, in call order). Two processes, with and without the compile, compared entry by entry:
   python bench/lane_trace.py --warm yes --out results/check/trace_warm.json"""
-import argparse, json, pathlib, sys
+import argparse
+import json
+import pathlib
+import sys
+
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

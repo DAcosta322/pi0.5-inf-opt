@@ -9,8 +9,9 @@ Designed for Jetson-class edge GPUs (AGX Thor SM110 primary, Orin SM87 best-effo
 
 from __future__ import annotations
 
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -27,13 +28,18 @@ from pi05_vllm.ops.act_quant import add_rmsnorm_fp8, gelu_mul_fp8
 from pi05_vllm.ops.dense_attn import DEFAULT_PREFIX_ATTN_CONFIG, PrefixAttention
 from pi05_vllm.ops.expert_attn import AttnConfig, TritonExpertAttention
 from pi05_vllm.ops.fused_adarms import gated_res_adarms
+from pi05_vllm.ops.int8_gemm import add_rmsnorm_int8, gelu_mul_int8, int8_token_quant, layer_norm_int8
 from pi05_vllm.ops.l2_prefetch import l2_prefetch
 from pi05_vllm.ops.prefix_kernels import add_rmsnorm, gelu_mul
-from pi05_vllm.ops.quant_linear import Int4W4A16Op, Lin4W4A8Op
-from pi05_vllm.ops.rope_stash import STASH_BLOCK, rope_cos_sin, rope_stash_direct, rope_stash_kv_only
+from pi05_vllm.ops.quant_linear import Int4W4A8Int8Op, Int4W4A16Op, Int8W8A8Op, Lin4W4A8Op
+from pi05_vllm.ops.rope_stash import STASH_BLOCK, rope_cos_sin, rope_stash_direct, rope_stash_kv_batch, rope_stash_kv_only
 from pi05_vllm.ops.skinny_gemm import reset_splitk_locks, skinny_splitk, splitk_config
+from pi05_vllm.token_select import asym192_pool, merged_image_positions, merged_key_bias_tiers, pool2
 
 TEXT_BUCKET_STEP = 16
+
+
+# ============================================================================== Helper Utilities
 
 
 def _round_up(x: int, m: int) -> int:
@@ -46,8 +52,27 @@ def _wshape(w) -> tuple[int, int, int]:
     return w.data.shape[0], w.k, w.wfmt
 
 
+def _extract_rope_theta(text_cfg: Any) -> float:
+    """Extract rope_theta from either dict/namespace rope_parameters or direct text_cfg.rope_theta."""
+    rp = getattr(text_cfg, "rope_parameters", None)
+    if isinstance(rp, Mapping) and "rope_theta" in rp:
+        return float(rp["rope_theta"])
+    if rp is not None and hasattr(rp, "rope_theta"):
+        return float(rp.rope_theta)
+    return float(getattr(text_cfg, "rope_theta", 10000.0))
+
+
+# ============================================================================== EdgeEngine: CUDA-Graph Runtime
+
+
 class EdgeEngine:
-    """Self-contained CUDA-graph inference engine for π0.5 (single robot, strict newest-frame inference)."""
+    """Self-contained CUDA-graph inference engine for π0.5 (single robot, strict newest-frame inference).
+
+    Thread safety & lifecycle:
+      - Public inference/capture/profiling methods acquire an internal `threading.RLock()` to protect the
+        static CUDA-graph staging buffers.
+      - Use as a context manager (`with EdgeEngine(...) as eng:`) or call `close()` to release captured graphs.
+    """
 
     def __init__(
         self,
@@ -64,6 +89,13 @@ class EdgeEngine:
             raise ValueError(f"wait_mode must be 'event' or 'spin', got {wait_mode!r}")
         self.model_dir = str(model_dir)
         self.device = torch.device(device)
+        if self.device.type != "cuda" or not torch.cuda.is_available():
+            raise RuntimeError(
+                f"EdgeEngine requires a CUDA GPU device, got device={self.device!r} "
+                f"(cuda_available={torch.cuda.is_available()})"
+            )
+        self._lock = threading.RLock()
+        self._closed = False
         self.profile = detect_profile(self.device) if profile is None else profile
         self.tile_info = load_profile_tiles(self.profile)
         self.wait_mode = wait_mode
@@ -76,12 +108,16 @@ class EdgeEngine:
         self.image_size = int(cfg.vision_config.image_size)
         self.patch_size = int(cfg.vision_config.patch_size)
         self.grid = self.image_size // self.patch_size
-        self.n_img = self.num_images * self.grid * self.grid
+        self.full_img_tokens = self.num_images * self.grid * self.grid
+        self.n_img = self.lossy.num_image_tokens(self.grid * self.grid, self.num_images, self.grid)
+        self.pos_offset = self.full_img_tokens - self.n_img
+        self.merge_at = self.lossy.merge_layer
         self.horizon = int(cfg.action_horizon)
         self.action_dim = int(cfg.action_dim)
         self.max_text = _round_up(max_text_tokens, TEXT_BUCKET_STEP)
         self.max_tokens = self.n_img + self.max_text
         self.num_slots = _round_up(max(int(cfg.max_prefix_len), self.max_tokens) + self.horizon, STASH_BLOCK)
+        rope_len = max(self.num_slots, self.full_img_tokens + self.max_text + self.horizon)
 
         text = cfg.text_config
         self.num_layers = int(text.num_hidden_layers)
@@ -95,29 +131,45 @@ class EdgeEngine:
         # Instance-owned K/V stash and RoPE tables (zero global state).
         self.kv_stash = torch.zeros(self.num_layers, self.num_slots, 2 * self.head_dim,
                                     dtype=torch.bfloat16, device=self.device)
-        rope_theta = float(getattr(text.rope_parameters, "rope_theta", 10000.0))
-        cos, sin = rope_cos_sin(self.num_slots, self.head_dim, rope_theta)
+        rope_theta = _extract_rope_theta(text)
+        cos, sin = rope_cos_sin(rope_len, self.head_dim, rope_theta)
         self.rope_cos = cos.to(self.device)
         self.rope_sin = sin.to(self.device)
-        self.positions = torch.arange(self.max_tokens, dtype=torch.int64, device=self.device)
+        if self.lossy.tokens in ("pool2", "asym192"):
+            img_pos = merged_image_positions(self.lossy.tokens, self.num_images, self.grid)
+            txt_pos = list(range(self.full_img_tokens, self.full_img_tokens + self.max_text))
+            self.positions = torch.tensor(img_pos + txt_pos, dtype=torch.int64, device=self.device)
+        else:
+            self.positions = torch.arange(self.max_tokens, dtype=torch.int64, device=self.device)
         self.arange_h = torch.arange(self.horizon, dtype=torch.int64, device=self.device)
         self.positions_suf = torch.zeros(self.horizon, dtype=torch.int64, device=self.device)
 
         # Prefix & expert attention (pure Triton by default; zero vLLM dependency).
+        small_prefix = self.max_tokens <= 400
         p_cfg, p_bal = DEFAULT_PREFIX_ATTN_CONFIG, False
-        if self.tile_info.get("prefix_attn"):
-            pa = self.tile_info["prefix_attn"]
+        pa = (self.tile_info.get("prefix_attn_small") if small_prefix else None) or self.tile_info.get("prefix_attn")
+        if pa:
             p_cfg, p_bal = AttnConfig(*pa["config"]), bool(pa.get("balanced", False))
+        kb1, kb2 = (
+            merged_key_bias_tiers(self.lossy.tokens, self.num_images, self.grid)
+            if self.lossy.prop != "none"
+            else ((0, 0.0), (0, 0.0))
+        )
+        prefix_backend = "triton" if self.lossy.prop_prefix else self.profile.prefix_attn
         self.prefix_attn = PrefixAttention(
             max_tokens=self.max_tokens, num_heads=self.num_heads, head_dim=self.head_dim,
-            device=self.device, backend=self.profile.prefix_attn, config=p_cfg, pdl=self.pdl, balanced=p_bal,
+            device=self.device, backend=prefix_backend, config=p_cfg, pdl=self.pdl, balanced=p_bal,
+            key_bias=kb1 if self.lossy.prop_prefix else None,
+            key_bias2=kb2 if self.lossy.prop_prefix else None,
         )
         self.expert_attn = TritonExpertAttention(
             num_slots=self.num_slots, horizon=self.horizon, num_heads=self.num_heads, head_dim=self.head_dim,
             device=self.device, pdl=self.pdl,
         )
-        if self.tile_info.get("attn"):
-            ea = self.tile_info["attn"]
+        if self.lossy.prop_expert:
+            self.expert_attn.set_key_bias(kb1[0], kb1[1], kb2[0], kb2[1])
+        ea = (self.tile_info.get("attn_small") if small_prefix else None) or self.tile_info.get("attn")
+        if ea:
             self.expert_attn.set_config(AttnConfig(*ea["config"]))
             self.expert_attn.set_options(
                 preload=bool(ea.get("preload", False)) and self.pdl,
@@ -126,35 +178,7 @@ class EdgeEngine:
                 coop=bool(ea.get("coop", False)),
             )
 
-        # Single pinned staging buffer -> one H2D copy per call.
-        n_pix = self.num_images * self.image_size * self.image_size * 3
-        self.off_ids = _round_up(n_pix, 16)
-        self.off_len = self.off_ids + 8 * self.max_text
-        self.off_noise = self.off_len + 16
-        n_in = self.off_noise + 4 * self.horizon * self.action_dim
-        self.h_in = torch.zeros(n_in, dtype=torch.uint8, pin_memory=True)
-        self.d_in = torch.zeros(n_in, dtype=torch.uint8, device=self.device)
-        d = self.d_in
-        self.pixels = d[:n_pix].view(self.num_images, self.image_size, self.image_size, 3)
-        self.text_ids = d[self.off_ids : self.off_len].view(torch.int64)
-        self.slot_len = d[self.off_len : self.off_len + 4].view(torch.int32)
-        self.noise = d[self.off_noise :].view(torch.float32).view(self.horizon, self.action_dim)
-        hn = self.h_in.numpy()
-        self.np_pixels = hn[:n_pix].reshape(self.num_images, self.image_size, self.image_size, 3)
-        self.np_ids = hn[self.off_ids : self.off_len].view(np.int64)
-        self.np_len = hn[self.off_len : self.off_len + 4].view(np.int32)
-        self.np_noise = hn[self.off_noise :].view(np.float32).reshape(self.horizon, self.action_dim)
-
-        self.noise_gvec = None
-        if self.lossy.noisekeep != "none":
-            self.noise_gvec = torch.full((self.action_dim,), self.lossy.noise_scale, dtype=torch.float32, device=self.device)
-            self.noise_gvec[int(self.lossy.noisekeep)] = 1.0
-
-        self.actions_dev = torch.zeros(self.horizon, self.action_dim, dtype=torch.float32, device=self.device)
-        self.hidden_buf = (torch.zeros(self.horizon, self.exp_width, dtype=torch.bfloat16, device=self.device)
-                           if self.w.head is not None else None)
-        self.h_out = torch.zeros(self.horizon, self.action_dim, dtype=torch.float32, pin_memory=True)
-        self.np_out = self.h_out.numpy()
+        self._init_staging_buffers()
         self._side: torch.cuda.Stream | None = None
         self.graphs: dict[int, torch.cuda.CUDAGraph] = {}
         self._denoise_graph: torch.cuda.CUDAGraph | None = None
@@ -167,6 +191,53 @@ class EdgeEngine:
         self.last_gpu_ms = float("nan")
         self.rng = np.random.default_rng()
 
+    def _init_staging_buffers(self) -> None:
+        """Allocate one contiguous pinned host/device staging buffer so each call performs a single H2D copy.
+
+        Byte layout of `h_in` / `d_in`:
+            [0 : n_pix)                  pixels   uint8   [num_images, H, W, 3]
+            [off_ids : off_len)          text_ids int64   [max_text]
+            [off_len : off_len + 4)      slot_len int32   [1]  (n_img + actual prompt tokens)
+            [off_noise : n_in)           noise    float32 [horizon, action_dim]
+        """
+        n_pix = self.num_images * self.image_size * self.image_size * 3
+        self.off_ids = _round_up(n_pix, 16)
+        self.off_len = self.off_ids + 8 * self.max_text
+        self.off_noise = self.off_len + 16
+        n_in = self.off_noise + 4 * self.horizon * self.action_dim
+
+        self.h_in = torch.zeros(n_in, dtype=torch.uint8, pin_memory=True)
+        self.d_in = torch.zeros(n_in, dtype=torch.uint8, device=self.device)
+        d = self.d_in
+        self.pixels = d[:n_pix].view(self.num_images, self.image_size, self.image_size, 3)
+        self.text_ids = d[self.off_ids : self.off_len].view(torch.int64)
+        self.slot_len = d[self.off_len : self.off_len + 4].view(torch.int32)
+        self.noise = d[self.off_noise :].view(torch.float32).view(self.horizon, self.action_dim)
+
+        hn = self.h_in.numpy()
+        self.np_pixels = hn[:n_pix].reshape(self.num_images, self.image_size, self.image_size, 3)
+        self.np_ids = hn[self.off_ids : self.off_len].view(np.int64)
+        self.np_len = hn[self.off_len : self.off_len + 4].view(np.int32)
+        self.np_noise = hn[self.off_noise :].view(np.float32).reshape(self.horizon, self.action_dim)
+
+        self.noise_gvec = None
+        if self.w.head_noise_vec is not None:
+            self.noise_gvec = self.w.head_noise_vec.to(device=self.device, dtype=torch.float32)
+        elif self.lossy.noisekeep != "none":
+            self.noise_gvec = torch.full(
+                (self.action_dim,), self.lossy.noise_scale, dtype=torch.float32, device=self.device
+            )
+            self.noise_gvec[int(self.lossy.noisekeep)] = 1.0
+
+        self.actions_dev = torch.zeros(self.horizon, self.action_dim, dtype=torch.float32, device=self.device)
+        self.hidden_buf = (
+            torch.zeros(self.horizon, self.exp_width, dtype=torch.bfloat16, device=self.device)
+            if self.w.head is not None
+            else None
+        )
+        self.h_out = torch.zeros(self.horizon, self.action_dim, dtype=torch.float32, pin_memory=True)
+        self.np_out = self.h_out.numpy()
+
     def bucket(self, num_text_tokens: int) -> int:
         tb = _round_up(max(num_text_tokens, 1), TEXT_BUCKET_STEP)
         if tb > self.max_text:
@@ -178,7 +249,7 @@ class EdgeEngine:
         if isinstance(op, Fp8VitLinearOp):
             xq, xs = x
             return op.gemm_q(xq, xs, gelu=gelu, residual=residual, out=out)
-        if isinstance(op, Lin4W4A8Op):
+        if isinstance(op, (Lin4W4A8Op, Int8W8A8Op, Int4W4A8Int8Op)):
             xq, xs = x
             return op.gemm_q(xq, xs, bias=bias, gelu=gelu, residual=residual, out=out)
         if isinstance(op, Int4W4A16Op):
@@ -196,83 +267,170 @@ class EdgeEngine:
                 return out
         return y
 
+    def _vit_layer_norm(self, x: torch.Tensor, w: torch.Tensor, b: torch.Tensor, eps: float, prequant: str | None):
+        if prequant == "fp8_token":
+            return vk.layer_norm(x, w, b, eps, quant=True)
+        if prequant == "int8_token":
+            return layer_norm_int8(x, w, b, eps)
+        return vk.layer_norm(x, w, b, eps, quant=False)
+
+    def _vit_prequant(self, x: torch.Tensor, prequant: str | None):
+        if prequant == "fp8_token":
+            return vk.token_quant(x)
+        if prequant == "int8_token":
+            return int8_token_quant(x)
+        return x
+
+    def _vit_attn(self, qkv: torch.Tensor, cam_seqs: tuple[int, ...], heads: int, hd: int, scale: float,
+                  attn_out: torch.Tensor) -> None:
+        if self.profile.vit_attn == "triton" and len(cam_seqs) == 2 and all(s % 64 == 0 for s in cam_seqs):
+            if cam_seqs[0] != cam_seqs[1] or sum(cam_seqs) <= 256:
+                vk.vit_attention_varlen(qkv, cam_seqs, heads, hd, scale, out=attn_out)
+                return
+        attn_bm = (vk.TUNED_VIT_ATTN or vk.DEFAULT_VIT_ATTN_CONFIG).block_m
+        if len(set(cam_seqs)) == 1:
+            s = cam_seqs[0]
+            if self.profile.vit_attn == "triton" and (s & (s - 1) == 0) and s % attn_bm == 0:
+                vk.vit_attention(qkv, len(cam_seqs), s, heads, hd, scale, out=attn_out)
+            else:
+                vk.vit_attention_sdpa(qkv, len(cam_seqs), s, heads, hd, scale, out=attn_out)
+            return
+        off = 0
+        for s in cam_seqs:
+            qkv_c = qkv[off : off + s]
+            out_c = attn_out[off : off + s]
+            if self.profile.vit_attn == "triton" and (s & (s - 1) == 0) and s % attn_bm == 0:
+                vk.vit_attention(qkv_c, 1, s, heads, hd, scale, out=out_c)
+            else:
+                vk.vit_attention_sdpa(qkv_c, 1, s, heads, hd, scale, out=out_c)
+            off += s
+
+    # ---- Stage 1: SigLIP vision encoder + Gemma text embeddings
     def _encode_images_and_text(self, tb: int) -> torch.Tensor:
         w = self.w
-        x = self.pixels.permute(0, 3, 1, 2).float() / 255.0 * 2.0 - 1.0
-        emb = F.conv2d(x, w.patch_w32, w.patch_b32, stride=self.patch_size)
-        emb = (emb.flatten(2).transpose(1, 2) + w.pos_emb32).to(torch.bfloat16)
-        n_img, seq, d = emb.shape
+        n_img = self.num_images
+        seq = self.grid * self.grid
+        d = int(w.config.vision_config.hidden_size)
         rows = n_img * seq
-        h = emb.reshape(rows, d).contiguous()
+        if self.profile.vit_triton and self.image_size % self.patch_size == 0:
+            h = vk.patch_embed(self.pixels, w.patch_w_nhwc_bf16, w.patch_b32, w.pos_emb32, patch_size=self.patch_size)
+        else:
+            x = self.pixels.permute(0, 3, 1, 2).float() / 255.0 * 2.0 - 1.0
+            emb = F.conv2d(x, w.patch_w32, w.patch_b32, stride=self.patch_size)
+            h = (emb.flatten(2).transpose(1, 2) + w.pos_emb32).to(torch.bfloat16).reshape(rows, d).contiguous()
         heads = int(w.config.vision_config.num_attention_heads)
         hd = d // heads
         scale = hd ** -0.5
         eps = float(w.config.vision_config.layer_norm_eps)
+        cam_seqs: tuple[int, ...] = (seq,) * n_img
         attn_out = torch.empty(rows, d, dtype=torch.bfloat16, device=self.device)
-        use_triton_attn = self.profile.vit_attn == "triton" and (seq & (seq - 1) == 0)
 
-        for layer in w.vit_layers:
-            qkv_fp8 = getattr(layer.qkv, "prequant", None) == "fp8_token"
-            x1 = vk.layer_norm(h, layer.ln1_w, layer.ln1_b, eps, quant=qkv_fp8)
+        for li, layer in enumerate(w.vit_layers):
+            if li == self.merge_at:
+                if self.lossy.tokens == "pool2":
+                    h = pool2(h, n_img, self.grid, self.grid).contiguous()
+                    cam_seqs = ((self.grid // 2) * (self.grid // 2),) * n_img
+                elif self.lossy.tokens == "asym192":
+                    h = asym192_pool(h, self.grid).contiguous()
+                    cam_seqs = ((self.grid // 2) * (self.grid // 2), self.grid * (self.grid // 2))
+                attn_out = torch.empty_like(h)
+
+            qkv_pq = getattr(layer.qkv, "prequant", None)
+            x1 = self._vit_layer_norm(h, layer.ln1_w, layer.ln1_b, eps, qkv_pq)
             qkv = self._vit_linear(layer.qkv, x1, bias=layer.qkv_bias)
-            if use_triton_attn:
-                vk.vit_attention(qkv, n_img, seq, heads, hd, scale, out=attn_out)
-            else:
-                vk.vit_attention_sdpa(qkv, n_img, seq, heads, hd, scale, out=attn_out)
-            vk.vit_gemm(attn_out, layer.o_w, bias=layer.o_b, residual=h, out=h)
+            self._vit_attn(qkv, cam_seqs, heads, hd, scale, attn_out)
+            o_pq = getattr(layer.o, "prequant", None)
+            self._vit_linear(layer.o, self._vit_prequant(attn_out, o_pq), bias=layer.o_b, residual=h, out=h)
 
-            fc1_fp8 = getattr(layer.fc1, "prequant", None) == "fp8_token"
-            fc2_fp8 = getattr(layer.fc2, "prequant", None) == "fp8_token"
-            x2 = vk.layer_norm(h, layer.ln2_w, layer.ln2_b, eps, quant=fc1_fp8)
+            fc1_pq = getattr(layer.fc1, "prequant", None)
+            fc2_pq = getattr(layer.fc2, "prequant", None)
+            x2 = self._vit_layer_norm(h, layer.ln2_w, layer.ln2_b, eps, fc1_pq)
             mid = self._vit_linear(layer.fc1, x2, bias=layer.fc1_bias, gelu=True)
-            if fc2_fp8:
-                mid_in = vk.token_quant(mid)
-            else:
-                mid_in = mid
-            self._vit_linear(layer.fc2, mid_in, bias=layer.fc2_bias, residual=h, out=h)
+            self._vit_linear(layer.fc2, self._vit_prequant(mid, fc2_pq), bias=layer.fc2_bias, residual=h, out=h)
 
-        feats = vk.layer_norm(h, w.post_ln_w, w.post_ln_b, eps)
-        img = vk.vit_gemm(feats, w.proj_w, bias=w.proj_b)
+        proj_pq = getattr(w.proj, "prequant", None)
+        feats = self._vit_layer_norm(h, w.post_ln_w, w.post_ln_b, eps, proj_pq)
+        img = self._vit_linear(w.proj, feats, bias=w.proj_b)
+        if self.merge_at is None and self.lossy.tokens == "pool2":
+            img = pool2(img, n_img, self.grid, self.grid).contiguous()
+        elif self.merge_at is None and self.lossy.tokens == "asym192":
+            img = asym192_pool(img, self.grid).contiguous()
         txt = F.embedding(self.text_ids[:tb], w.embed_tokens) * w.normalizer
         return torch.cat([img, txt], dim=0)
 
+    # ---- Stage 2: Bidirectional PaliGemma prefix (writes per-layer K/V into self.kv_stash)
     def _prefix_layers(self, h: torch.Tensor, tb: int) -> None:
         positions = self.positions[: self.n_img + tb]
         self.prefix_attn.set_prefix_len(self.slot_len)
         residual = None
         pending = True
         pdl = self.pdl
+        tail_start = self.w.tail_kv_start
 
         for i, layer in enumerate(self.w.prefix_layers):
-            if residual is None:
-                residual = h
-                x = add_rmsnorm(h, None, layer.pre_w32, self.eps, pdl=pdl)
-            elif pending:
-                x = add_rmsnorm(h, residual, layer.pre_w32, self.eps, pdl=pdl)
-            else:
-                x = add_rmsnorm(residual, None, layer.pre_w32, self.eps, pdl=pdl)
+            if tail_start is not None and i == tail_start:
+                x = add_rmsnorm(h if pending else residual, residual if pending else None,
+                                self.w.tail_ones_w32, self.eps, pdl=pdl)
+                kv_all = F.linear(x, self.w.tail_kv_w)
+                rope_stash_kv_batch(kv_all, positions, self.rope_cos, self.rope_sin,
+                                    self.kv_stash[tail_start:], self.head_dim, pdl=pdl)
+                break
 
             if layer.kv_only:
-                kv_in = F.linear(x, layer.qkv_w)
+                if residual is None:
+                    residual = h
+                    x = add_rmsnorm(h, None, layer.pre_w32, self.eps, pdl=pdl)
+                elif pending:
+                    x = add_rmsnorm(h, residual, layer.pre_w32, self.eps, pdl=pdl)
+                else:
+                    x = add_rmsnorm(residual, None, layer.pre_w32, self.eps, pdl=pdl)
+                kv_in = F.linear(x, layer.qkv)
                 rope_stash_kv_only(kv_in, positions, self.rope_cos, self.rope_sin, self.kv_stash[i],
                                    self.head_dim, pdl=pdl)
                 pending = False
                 continue
 
-            qkv = F.linear(x, layer.qkv_w)
+            qkv_pq = getattr(layer.qkv, "prequant", None)
+            if residual is None:
+                residual = h
+                norm_in, norm_res = h, None
+            elif pending:
+                norm_in, norm_res = h, residual
+            else:
+                norm_in, norm_res = residual, None
+
+            if qkv_pq == "fp8_token":
+                xq, xs = add_rmsnorm_fp8(norm_in, norm_res, layer.pre_w32, self.eps, pdl=pdl)
+                qkv = layer.qkv.gemm_q(xq, xs)
+            elif qkv_pq == "int8_token":
+                xq, xs = add_rmsnorm_int8(norm_in, norm_res, layer.pre_w32, self.eps, pdl=pdl)
+                qkv = layer.qkv.gemm_q(xq, xs)
+            else:
+                x = add_rmsnorm(norm_in, norm_res, layer.pre_w32, self.eps, pdl=pdl)
+                qkv = layer.qkv(x)
+
             q, _ = rope_stash_direct(qkv, positions, self.rope_cos, self.rope_sin, self.kv_stash[i],
                                      self.num_heads, self.head_dim, pdl=pdl)
-            h = F.linear(self.prefix_attn(q, self.kv_stash[i], self.slot_len), layer.o_w)
+            attn_y = self.prefix_attn(q, self.kv_stash[i], self.slot_len)
+            h = layer.o(attn_y)
             pending = True
 
-            if getattr(layer.gate_up, "prequant", None) == "fp8_token":
+            gu_pq = getattr(layer.gate_up, "prequant", None)
+            if gu_pq == "fp8_token":
                 xq, xs = add_rmsnorm_fp8(h, residual, layer.post_w32, self.eps, pdl=pdl)
+                gu = layer.gate_up.gemm_q(xq, xs)
+            elif gu_pq == "int8_token":
+                xq, xs = add_rmsnorm_int8(h, residual, layer.post_w32, self.eps, pdl=pdl)
                 gu = layer.gate_up.gemm_q(xq, xs)
             else:
                 gu = layer.gate_up(add_rmsnorm(h, residual, layer.post_w32, self.eps, pdl=pdl))
 
-            if getattr(layer.down, "prequant", None) == "fp8_token":
+            dn_pq = getattr(layer.down, "prequant", None)
+            if dn_pq == "fp8_token":
                 mq, ms = gelu_mul_fp8(gu, pdl=pdl)
+                h = layer.down.gemm_q(mq, ms)
+            elif dn_pq == "int8_token":
+                mq, ms = gelu_mul_int8(gu, pdl=pdl)
                 h = layer.down.gemm_q(mq, ms)
             else:
                 h = layer.down(gelu_mul(gu, pdl=pdl))
@@ -292,16 +450,17 @@ class EdgeEngine:
         n_eff = n // 2 if gelu_mul else n
         return skinny_splitk(x, w, splitk_config(n_eff, k, wfmt, gelu_mul), gelu_mul=gelu_mul, pdl=self.pdl)
 
+    # ---- Stage 3: Flow-matching Action Expert denoising + optional SamplerHead
     def _denoise(self) -> None:
         w = self.w
         sched = w.schedule
-        self.positions_suf.copy_(self.arange_h + self.slot_len)
+        self.positions_suf.copy_(self.arange_h + self.slot_len + self.pos_offset)
         self.expert_attn.set_prefix_len(self.slot_len)
         g = w.head_noise
-        if g == 1.0:
-            x_t = self.noise
-        elif self.noise_gvec is not None:
+        if self.noise_gvec is not None:
             x_t = self.noise * self.noise_gvec
+        elif g == 1.0:
+            x_t = self.noise
         else:
             x_t = self.noise * g
 
@@ -384,15 +543,39 @@ class EdgeEngine:
         torch.cuda.synchronize(self.device)
         return g
 
+    def close(self) -> None:
+        """Release captured CUDA graphs and mark the engine closed (idempotent)."""
+        with self._lock:
+            if self._closed:
+                return
+            self.graphs.clear()
+            self._denoise_graph = None
+            self.pool = None
+            self._side = None
+            self._closed = True
+
+    def __enter__(self) -> "EdgeEngine":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("EdgeEngine is closed")
+
     @torch.inference_mode()
     def capture(self, num_text_tokens: int | Sequence[int] | None = None) -> None:
-        lengths = (list(range(TEXT_BUCKET_STEP, self.max_text + 1, TEXT_BUCKET_STEP))
-                   if num_text_tokens is None
-                   else ([num_text_tokens] if isinstance(num_text_tokens, int) else list(num_text_tokens)))
-        for tb in sorted({self.bucket(n) for n in lengths}):
-            if tb not in self.graphs:
-                self._prime_staging(tb)
-                self.graphs[tb] = self._capture_body(lambda tb=tb: self._forward(tb))
+        """Pre-capture CUDA graphs for the specified text-length bucket(s), or all buckets if None."""
+        with self._lock:
+            self._check_open()
+            lengths = (list(range(TEXT_BUCKET_STEP, self.max_text + 1, TEXT_BUCKET_STEP))
+                       if num_text_tokens is None
+                       else ([num_text_tokens] if isinstance(num_text_tokens, int) else list(num_text_tokens)))
+            for tb in sorted({self.bucket(n) for n in lengths}):
+                if tb not in self.graphs:
+                    self._prime_staging(tb)
+                    self.graphs[tb] = self._capture_body(lambda tb=tb: self._forward(tb))
 
     def _wait_done(self) -> None:
         if self.wait_mode == "event":
@@ -404,99 +587,142 @@ class EdgeEngine:
     @torch.inference_mode()
     def infer(self, images_u8, token_ids: Sequence[int], noise: np.ndarray | None = None,
               seed: int | None = None) -> np.ndarray:
-        """images_u8: list/array of [224, 224, 3] uint8 (CPU) or [num_images, 224, 224, 3] uint8 CUDA tensor.
-        Returns normalized actions [H, action_dim] fp32."""
-        t = len(token_ids)
-        tb = self.bucket(t)
-        if tb not in self.graphs:
-            self.capture(t)
-        gpu_imgs = isinstance(images_u8, torch.Tensor) and images_u8.is_cuda
-        if not gpu_imgs:
-            if len(images_u8) != self.num_images:
-                raise ValueError(f"expected {self.num_images} images, got {len(images_u8)}")
-            for k in range(self.num_images):
-                np.copyto(self.np_pixels[k], images_u8[k], casting="no")
-        self.np_ids[:t] = token_ids
-        self.np_ids[t:tb] = 0
-        self.np_len[0] = self.n_img + t
-        if noise is not None:
-            self.np_noise[:] = noise
-        else:
-            rng = self.rng if seed is None else np.random.default_rng(seed)
-            self.np_noise[:] = rng.standard_normal((self.horizon, self.action_dim), dtype=np.float32)
+        """Run one captured CUDA-graph inference pass.
 
-        try:
-            if self.time_gpu:
-                self.ev_start.record()
-            if gpu_imgs:
-                self.d_in[self.off_ids :].copy_(self.h_in[self.off_ids :], non_blocking=True)
-                self.pixels.copy_(images_u8, non_blocking=True)
+        Args:
+            images_u8: Sequence of `[224, 224, 3]` uint8 CPU arrays, or a `[num_images, 224, 224, 3]` uint8 CUDA tensor.
+            token_ids: Prompt + state token IDs (`len(token_ids) <= max_text_tokens`).
+            noise: Optional explicit initial flow noise `[horizon, action_dim]` float32 (must be finite).
+            seed: Optional RNG seed when `noise` is omitted.
+
+        Returns:
+            Normalized model actions with shape `[horizon, action_dim]` (`float32`).
+        """
+        with self._lock:
+            self._check_open()
+            t = len(token_ids)
+            tb = self.bucket(t)
+            if tb not in self.graphs:
+                self.capture(t)
+            gpu_imgs = isinstance(images_u8, torch.Tensor) and images_u8.is_cuda
+            if not gpu_imgs:
+                if len(images_u8) != self.num_images:
+                    raise ValueError(f"expected {self.num_images} images, got {len(images_u8)}")
+                for k in range(self.num_images):
+                    np.copyto(self.np_pixels[k], images_u8[k], casting="no")
+            self.np_ids[:t] = token_ids
+            self.np_ids[t:tb] = 0
+            self.np_len[0] = self.n_img + t
+            if noise is not None:
+                noise_arr = np.asarray(noise, dtype=np.float32)
+                expected_shape = (self.horizon, self.action_dim)
+                if noise_arr.shape != expected_shape:
+                    raise ValueError(f"noise must have shape {expected_shape}, got {noise_arr.shape}")
+                if not np.isfinite(noise_arr).all():
+                    raise ValueError("noise contains non-finite values")
+                self.np_noise[:] = noise_arr
             else:
-                self.d_in.copy_(self.h_in, non_blocking=True)
-            self.graphs[tb].replay()
-            self.h_out.copy_(self.actions_dev, non_blocking=True)
-            if self.time_gpu:
-                self.ev_end.record()
-            if self.wait_mode == "event":
-                self.done.record()
-            else:
-                self.done_spin.record()
-            self._wait_done()
-            if self.time_gpu:
-                self.last_gpu_ms = self.ev_start.elapsed_time(self.ev_end)
-            return self.np_out.copy()
-        except Exception:
-            reset_splitk_locks()
-            raise
+                rng = self.rng if seed is None else np.random.default_rng(seed)
+                self.np_noise[:] = rng.standard_normal((self.horizon, self.action_dim), dtype=np.float32)
+
+            try:
+                if self.time_gpu:
+                    self.ev_start.record()
+                if gpu_imgs:
+                    self.d_in[self.off_ids :].copy_(self.h_in[self.off_ids :], non_blocking=True)
+                    self.pixels.copy_(images_u8, non_blocking=True)
+                else:
+                    self.d_in.copy_(self.h_in, non_blocking=True)
+                self.graphs[tb].replay()
+                self.h_out.copy_(self.actions_dev, non_blocking=True)
+                if self.time_gpu:
+                    self.ev_end.record()
+                if self.wait_mode == "event":
+                    self.done.record()
+                else:
+                    self.done_spin.record()
+                self._wait_done()
+                if self.time_gpu:
+                    self.last_gpu_ms = self.ev_start.elapsed_time(self.ev_end)
+                return self.np_out.copy()
+            except Exception:
+                reset_splitk_locks()
+                raise
 
     @torch.inference_mode()
     def infer_many(self, images_u8, token_ids: Sequence[int], noises: np.ndarray) -> np.ndarray:
-        """S action chunks for one observation (prefix runs once; denoise replays S-1 times on the stash)."""
-        noises = np.ascontiguousarray(noises, dtype=np.float32)
-        n = len(noises)
-        out = np.empty((n, self.horizon, self.action_dim), dtype=np.float32)
-        out[0] = self.infer(images_u8, token_ids, noise=noises[0])
-        if n == 1:
+        """Sample `S` action chunks for one observation (prefix runs once; denoise replays `S - 1` times on kv_stash).
+
+        Args:
+            images_u8: Same image input accepted by `infer()`.
+            token_ids: Prompt + state token IDs.
+            noises: Finite `float32` array of shape `(S >= 1, horizon, action_dim)`.
+
+        Returns:
+            Normalized model actions of shape `(S, horizon, action_dim)` (`float32`).
+        """
+        with self._lock:
+            self._check_open()
+            noises = np.ascontiguousarray(noises, dtype=np.float32)
+            if noises.ndim != 3 or noises.shape[0] < 1 or noises.shape[1:] != (self.horizon, self.action_dim):
+                raise ValueError(
+                    f"noises must have shape (S>=1, {self.horizon}, {self.action_dim}), got {noises.shape}"
+                )
+            if not np.isfinite(noises).all():
+                raise ValueError("noises contains non-finite values")
+            n = len(noises)
+            out = np.empty((n, self.horizon, self.action_dim), dtype=np.float32)
+            out[0] = self.infer(images_u8, token_ids, noise=noises[0])
+            if n == 1:
+                return out
+            if self._denoise_graph is None:
+                self._denoise_graph = self._capture_body(self._denoise)
+            src = torch.from_numpy(noises[1:]).pin_memory().to(self.device, non_blocking=True)
+            acts = torch.empty_like(src)
+            for s in range(n - 1):
+                self.noise.copy_(src[s])
+                self._denoise_graph.replay()
+                acts[s].copy_(self.actions_dev)
+            out[1:] = acts.cpu().numpy()
             return out
-        if self._denoise_graph is None:
-            self._denoise_graph = self._capture_body(self._denoise)
-        src = torch.from_numpy(noises[1:]).pin_memory().to(self.device, non_blocking=True)
-        acts = torch.empty_like(src)
-        for s in range(n - 1):
-            self.noise.copy_(src[s])
-            self._denoise_graph.replay()
-            acts[s].copy_(self.actions_dev)
-        out[1:] = acts.cpu().numpy()
-        return out
 
     @torch.inference_mode()
     def profile_stages(self, num_text_tokens: int = 60, iters: int = 200) -> dict[str, float]:
-        """GPU ms per stage (vision_embed, prefix, denoise, total) in captured CUDA graphs."""
-        tb = self.bucket(num_text_tokens)
-        self._prime_staging(tb)
-        pb = self.n_img + tb
-        hs = torch.zeros(pb, self.w.config.text_config.hidden_size, dtype=torch.bfloat16, device=self.device)
-        g_vis = self._capture_body(lambda: hs.copy_(self._encode_images_and_text(tb)))
-        g_pre = self._capture_body(lambda: self._prefix_layers(hs.clone(), tb))
-        g_den = self._capture_body(self._denoise)
-        if tb not in self.graphs:
-            self.graphs[tb] = self._capture_body(lambda: self._forward(tb))
-        out = {}
-        for name, g in (("vision_embed", g_vis), ("prefix", g_pre), ("denoise", g_den), ("total", self.graphs[tb])):
-            g.replay()
-            torch.cuda.synchronize(self.device)
-            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            a.record()
-            for _ in range(iters):
+        """Measure average GPU milliseconds per stage (`vision_embed`, `prefix`, `denoise`, `total`) in CUDA graphs."""
+        with self._lock:
+            self._check_open()
+            tb = self.bucket(num_text_tokens)
+            self._prime_staging(tb)
+            pb = self.n_img + tb
+            hs = torch.zeros(pb, self.w.config.text_config.hidden_size, dtype=torch.bfloat16, device=self.device)
+            g_vis = self._capture_body(lambda: hs.copy_(self._encode_images_and_text(tb)))
+            g_pre = self._capture_body(lambda: self._prefix_layers(hs.clone(), tb))
+            g_den = self._capture_body(self._denoise)
+            if tb not in self.graphs:
+                self.graphs[tb] = self._capture_body(lambda: self._forward(tb))
+            out = {}
+            for name, g in (("vision_embed", g_vis), ("prefix", g_pre), ("denoise", g_den), ("total", self.graphs[tb])):
                 g.replay()
-            b.record()
-            torch.cuda.synchronize(self.device)
-            out[name] = a.elapsed_time(b) / iters
-        return out
+                torch.cuda.synchronize(self.device)
+                a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                a.record()
+                for _ in range(iters):
+                    g.replay()
+                b.record()
+                torch.cuda.synchronize(self.device)
+                out[name] = a.elapsed_time(b) / iters
+            return out
+
+
+# ============================================================================== EdgePolicy: OpenPI Wrapper
 
 
 class EdgePolicy:
-    """OpenPI-compatible policy wrapper around `EdgeEngine` + `Pi05DroidCodec` (zero vLLM)."""
+    """OpenPI-compatible policy wrapper around `EdgeEngine` + `Pi05DroidCodec` (zero vLLM).
+
+    Accepts raw DROID or LIBERO observation dicts (uint8/float RGB images at arbitrary resolution, joint/gripper
+    state, and task prompt) and returns unnormalized `float64` robot actions plus per-stage wall timings.
+    """
 
     def __init__(
         self,
@@ -530,6 +756,11 @@ class EdgePolicy:
         }
 
     def infer(self, obs: dict) -> dict[str, Any]:
+        """Run preprocessing, CUDA-graph inference, and action unnormalization on one OpenPI observation dict.
+
+        Returns:
+            `{"actions": ndarray[H, robot_action_dim] float64, "policy_timing": {prep_ms, gpu_ms, post_ms, infer_ms}}`.
+        """
         t0 = time.perf_counter()
         parsed = self.codec.observation(obs)
         ids = self.codec.prompt_ids_only(parsed)
@@ -558,3 +789,12 @@ class EdgePolicy:
                 "infer_ms": (t1 - t0) * 1e3,
             },
         }
+
+    def close(self) -> None:
+        self.engine.close()
+
+    def __enter__(self) -> "EdgePolicy":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()

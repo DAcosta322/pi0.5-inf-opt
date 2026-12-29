@@ -43,7 +43,7 @@ def probe(index: int) -> None:
     try:
         ok = egl.eglInitialize(display, None, None)
     except error.GLError:
-        raise SystemExit(3)
+        raise SystemExit(3) from None
     if ok != egl.EGL_TRUE or egl.eglGetError() != egl.EGL_SUCCESS:
         raise SystemExit(3)
     raw = egl.eglQueryString(display, egl.EGL_VENDOR)

@@ -15,8 +15,16 @@ and a third fallback, scene (derivative_rules.scene_stat of the frame's per-patc
 --scene-limits. Its rule, written before the data (results/REPORT.md): the statistic and limit with the fewest extra fallbacks on clean
 frames for which every R1 row passes in every arm and every shift bound is <= 0.045, at the size limit already chosen (--limits 1.85).
 --json: every cell as data."""
-import sys, glob, json, pathlib, argparse, numpy as np
-R = pathlib.Path(__file__).resolve().parents[1]; sys.path.insert(0, str(R))
+import argparse
+import glob
+import json
+import pathlib
+import sys
+
+import numpy as np
+
+R = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(R))
 from bench.derivative_score import load
 from pi05_vllm.derivative_rules import SCENE_STATS, scene_stat
 from pi05_vllm.openpi_compat import load_norm_stats
@@ -46,13 +54,16 @@ def refs(d, fb):
 
 
 main = refs(a.ref, a.fallback)
-st = load_norm_stats(R / 'checkpoints/pi05_droid_vllm/norm_stats.json')['actions']; pad = len(st.q01) - 8
+st = load_norm_stats(R / 'checkpoints/pi05_droid_vllm/norm_stats.json')['actions']
+pad = len(st.q01) - 8
 raw = lambda x: st.unnormalize(np.pad(x.astype(np.float64), [(0, 0)] * (x.ndim - 1) + [(0, pad)]))[..., :8]
 ssd = np.asarray(json.load(open(a.size_sd))['sd'], np.float64)
-first = load(a.prefix + '_bridge'); fk = first['kind'].astype(str) == 'clean'
+first = load(a.prefix + '_bridge')
+fk = first['kind'].astype(str) == 'clean'
 arms = {'bridge': (first, main)}
 if glob.glob(a.prefix + '_news_s*.npz'):
-    z = load(a.prefix + '_news'); arms['news'] = ({q: np.concatenate([first[q][fk], z[q][z['kind'].astype(str) != 'clean']]) for q in z if q in first}, main)
+    z = load(a.prefix + '_news')
+    arms['news'] = ({q: np.concatenate([first[q][fk], z[q][z['kind'].astype(str) != 'clean']]) for q in z if q in first}, main)
 sp = a.scene_prefix or a.prefix
 if glob.glob(sp + '_jump_s*.npz'):
     arms['jump'] = (load(sp + '_jump'), main)
@@ -101,7 +112,8 @@ for lim, sname, slim in combos:
     good, passes, cells, extra = True, True, [], []
     for arm, (z, (ref, null, F)) in arms.items():
         i, ep, clean = z['index'], z['episode'], z['kind'].astype(str) == 'clean'
-        y = raw(z['base'] + z['lin1']); size = np.sqrt(((z['lin1'][:, :, :8, :8] / ssd) ** 2).sum((2, 3)))
+        y = raw(z['base'] + z['lin1'])
+        size = np.sqrt(((z['lin1'][:, :, :8, :8] / ssd) ** 2).sum((2, 3)))
         use = (z['change'] > a.max_change)[:, None] | (size > lim)
         if sname is not None:
             sc = np.asarray([scene_stat(d, h, sname) for d, h in zip(z['dh'], z['h1n'])])
@@ -113,7 +125,9 @@ for lim, sname, slim in combos:
             if not s.any():
                 continue
             r = g.evaluate(ref[i][s], o[s], ep[s], null=null[i][s], reps=a.reps)['rows']
-            b = r['mean_shift']['bound']; k = max(b, key=lambda q: b[q]); bad = [x for x, v in r.items() if not v['pass']]
+            b = r['mean_shift']['bound']
+            k = max(b, key=lambda q: b[q])
+            bad = [x for x, v in r.items() if not v['pass']]
             good &= not bad and b[k] <= 0.045
             passes &= not bad
             cells.append(f"{m} fb {use[s].mean():5.1%} shift {k} {b[k]:.3f} e {r['energy_mean']['bound']:.4f}/{r['energy_p95']['bound']:.3f} "

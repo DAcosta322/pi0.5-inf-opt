@@ -1,0 +1,91 @@
+{
+  "device": {
+    "name": "NVIDIA L4",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 58,
+    "vram_mb": 22614.2
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/libero_fast3x",
+    "action_horizon": 10,
+    "action_dim": 7,
+    "lossy": "tokens=asym192,weights=q1v_p2_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_fp8,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "11beaed4cfbe",
+    "arch_profile": {
+      "name": "sm89_l4",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l4.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1619.4,
+    "quant_summary": {
+      "weights": "q1v_p2_libero_fast3x",
+      "formats": {
+        "fp8_channel": 82,
+        "int4_g128": 36
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 45.15,
+  "peak_allocated_mb": 1813.7,
+  "cpu_util_pct_back_to_back": 17.6,
+  "stages_ms": {
+    "vision_embed": 2.377,
+    "prefix": 3.705,
+    "denoise": 1.332,
+    "total": 7.285
+  },
+  "wall_ms": {
+    "n": 300,
+    "mean": 7.757,
+    "p50": 7.731,
+    "p90": 7.947,
+    "p99": 8.732,
+    "p999": 9.8,
+    "max": 9.951
+  },
+  "gpu_ms": {
+    "n": 300,
+    "mean": 7.14,
+    "p50": 7.135,
+    "p90": 7.313,
+    "p99": 7.533,
+    "p999": 7.742,
+    "max": 7.805
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 150,
+    "mean": 7.081,
+    "p50": 7.081,
+    "p90": 7.25,
+    "p99": 7.449,
+    "p999": 7.863,
+    "max": 7.935
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 10.7,
+  "vllm_imported": false
+}

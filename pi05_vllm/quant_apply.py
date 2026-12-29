@@ -43,11 +43,14 @@ CLASSES = {
     "expert_mlp_out": ("expert.layers.{i}.mlp.down_proj",),
     "expert_attn": ("expert.layers.{i}.self_attn.qkv_proj", "expert.layers.{i}.self_attn.o_proj"),
     "siglip_qkv": (VT + "encoder.layers.{i}.self_attn.qkv_proj",),
+    "siglip_out": (VT + "encoder.layers.{i}.self_attn.out_proj",),
+    "mm_proj": ("multi_modal_projector",),
     "prefix_qkv": ("prefix_lm.layers.{i}.self_attn.qkv_proj",),
+    "prefix_o": ("prefix_lm.layers.{i}.self_attn.o_proj",),
 }
 MLP_CLASSES = ("prefix_mlp_in", "prefix_mlp_out", "siglip_fc1", "siglip_fc2", "expert_mlp_in", "expert_mlp_out")
 ACT_CLASSES = ("prefix_mlp_in", "prefix_mlp_out", "siglip_fc1", "siglip_fc2")  # module calls in every path
-HOOK_CLASSES = ACT_CLASSES + ("siglip_qkv", "prefix_qkv")  # activation quantisation and W8A8 kernels wired (kernel_ops, hooks)
+HOOK_CLASSES = ACT_CLASSES + ("siglip_qkv", "siglip_out", "mm_proj", "prefix_qkv", "prefix_o")  # activation quantisation and W8A8 kernels wired (kernel_ops, hooks)
 
 FOLD_ROTATE = {"fold_prefix": True, "fold_siglip": True, "rotate_seed": 0}
 _Q2 = {"prefix_mlp_in": ("nvfp4", "gptq"), "siglip_fc1": ("nvfp4", "gptq"), "prefix_mlp_out": ("fp8_channel", "rtn"),
@@ -106,7 +109,7 @@ def layer_counts(config) -> dict[str, int]:
     n_exp = config.action_expert_config.num_hidden_layers
     return {"prefix_mlp_in": n_text - 1, "prefix_mlp_out": n_text - 1, "siglip_fc1": n_vit, "siglip_fc2": n_vit,
             "expert_mlp_in": n_exp, "expert_mlp_out": n_exp, "expert_attn": n_exp, "siglip_qkv": n_vit,
-            "prefix_qkv": n_text}
+            "siglip_out": n_vit, "mm_proj": 1, "prefix_qkv": n_text, "prefix_o": n_text - 1}
 
 
 def target_modules(config, classes) -> list[tuple[str, str]]:
@@ -142,14 +145,32 @@ class CheckpointReader:
         from safetensors import safe_open
 
         self.dir = project_path(ckpt_dir)
-        self.map = json.loads((self.dir / "model.safetensors.index.json").read_text())["weight_map"]
-        self._files = {f: safe_open(str(self.dir / f), "pt") for f in set(self.map.values())}
+        index_path = self.dir / "model.safetensors.index.json"
+        single_path = self.dir / "model.safetensors"
+        if index_path.exists():
+            self.map = json.loads(index_path.read_text())["weight_map"]
+            self._files = {f: safe_open(str(self.dir / f), "pt") for f in set(self.map.values())}
+        elif single_path.exists():
+            handle = safe_open(str(single_path), "pt")
+            self.map = {k: "model.safetensors" for k in handle.keys()}
+            self._files = {"model.safetensors": handle}
+        else:
+            raise FileNotFoundError(f"no model.safetensors.index.json or model.safetensors in {self.dir}")
 
     def __contains__(self, name: str) -> bool:
         return name in self.map
 
     def get(self, name: str, dtype: torch.dtype = torch.float64) -> torch.Tensor:
         return self._files[self.map[name]].get_tensor(name).to(dtype)
+
+    def close(self) -> None:
+        self._files.clear()
+
+    def __enter__(self) -> "CheckpointReader":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
 
 _FUSED = {"qkv_proj": ("q_proj", "k_proj", "v_proj"), "gate_up_proj": ("gate_proj", "up_proj")}
@@ -486,9 +507,12 @@ def _refresh_lanes(model) -> None:
 def recipe_formats_ok(recipe: dict, config) -> list[str]:
     """Problems with a recipe for this model (K not a multiple of a format's block, unknown classes)."""
     problems = []
+    text_q = getattr(config.text_config, "num_attention_heads", 0) * getattr(config.text_config, "head_dim", 0)
     k_of = {"prefix_mlp_in": config.text_config.hidden_size, "prefix_mlp_out": config.text_config.intermediate_size,
             "siglip_fc1": config.vision_config.hidden_size, "siglip_fc2": config.vision_config.intermediate_size,
-            "siglip_qkv": config.vision_config.hidden_size, "prefix_qkv": config.text_config.hidden_size,
+            "siglip_qkv": config.vision_config.hidden_size, "siglip_out": config.vision_config.hidden_size,
+            "mm_proj": config.vision_config.hidden_size, "prefix_qkv": config.text_config.hidden_size,
+            "prefix_o": text_q or config.text_config.hidden_size,
             "expert_mlp_in": config.action_expert_config.hidden_size,
             "expert_mlp_out": config.action_expert_config.intermediate_size}
     for cls, (fmt, method) in recipe["weights"].items():
@@ -637,4 +661,93 @@ RECIPES["q4nv_h"] = {
         "siglip_fc2": "fp8_token",
         "siglip_qkv": "fp8_token",
     },
+}
+# q4a8_v: full bandwidth-optimized 4-bit edge recipe for token-merged 2x students (Thor SM110, L4/L40S SM89, RTX SM120):
+# 4.5-bit lin4 W4A8 on Gemma MLPs AND SigLIP fc1/fc2, FP8 on SigLIP qkv, int4_g128 on all expert linears, unquantized BF16
+# on Gemma attention (~1.15 GB total weights on a 12L/16L student).
+RECIPES["q4a8_v"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("lin4", "rtn"),
+        "prefix_mlp_out": ("lin4", "rtn"),
+        "siglip_fc1": ("lin4", "rtn"),
+        "siglip_fc2": ("lin4", "rtn"),
+        "siglip_qkv": ("fp8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {c: "fp8_token" for c in ACT_CLASSES + ("siglip_qkv",)},
+}
+# q8i4e: Jetson AGX Orin (SM87) / Ampere W8A8 INT8 Tensor-Core recipe (85 dense TOPS INT8 = 2x Orin's FP16 roof):
+# int8_channel + int8_token on Gemma MLPs and SigLIP qkv/fc1/fc2, int4_g128 weight-streaming on the 15-row expert.
+RECIPES["q8i4e"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("int8_channel", "rtn"),
+        "prefix_mlp_out": ("int8_channel", "rtn"),
+        "siglip_fc1": ("int8_channel", "rtn"),
+        "siglip_fc2": ("int8_channel", "rtn"),
+        "siglip_qkv": ("int8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {c: "int8_token" for c in ACT_CLASSES + ("siglip_qkv",)},
+}
+# Phase-2 (`fast3x`) full-coverage low-bit recipes: quantize prefix_qkv, prefix_o, siglip_out, and mm_proj too
+# (eliminating ~180 MB of residual BF16 GEMMs and fusing activation quant directly into add_rmsnorm / post_ln).
+_P2_FULL_ACT = ACT_CLASSES + ("siglip_qkv", "siglip_out", "mm_proj", "prefix_qkv", "prefix_o")
+RECIPES["q1v_p2"] = {
+    "transforms": {},
+    "weights": {
+        **{c: ("fp8_channel", "rtn") for c in _P2_FULL_ACT},
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {c: "fp8_token" for c in _P2_FULL_ACT},
+}
+RECIPES["q4a8_p2"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("lin4", "rtn"),
+        "prefix_mlp_out": ("lin4", "rtn"),
+        "siglip_fc1": ("lin4", "rtn"),
+        "siglip_fc2": ("lin4", "rtn"),
+        "siglip_qkv": ("fp8_channel", "rtn"),
+        "siglip_out": ("fp8_channel", "rtn"),
+        "mm_proj": ("fp8_channel", "rtn"),
+        "prefix_qkv": ("fp8_channel", "rtn"),
+        "prefix_o": ("fp8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {c: "fp8_token" for c in _P2_FULL_ACT},
+}
+# q4i8: Universal W4A8-INT8 Tensor-Core recipe (4.25-bit int4_g128 weights unpacked to int8 x int8_token activations).
+# Runs natively on SM87 Orin (85 TOPS INT8, cutting DRAM weights 3.5x vs q8i4e) AND SM89/SM110/SM120.
+RECIPES["q4i8"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("int4_g128", "gptq"),
+        "prefix_mlp_out": ("int4_g128", "gptq"),
+        "siglip_fc1": ("int4_g128", "gptq"),
+        "siglip_fc2": ("int8_channel", "rtn"),
+        "siglip_qkv": ("int8_channel", "rtn"),
+        "siglip_out": ("int8_channel", "rtn"),
+        "mm_proj": ("int8_channel", "rtn"),
+        "prefix_qkv": ("int8_channel", "rtn"),
+        "prefix_o": ("int8_channel", "rtn"),
+        "expert_mlp_in": ("int4_g128", "rtn"),
+        "expert_mlp_out": ("int4_g128", "rtn"),
+        "expert_attn": ("int4_g128", "rtn"),
+    },
+    "act": {c: "int8_token" for c in _P2_FULL_ACT},
+}
+RECIPES["q4i8_rtn"] = {
+    "transforms": {},
+    "weights": {k: (fmt, "rtn") for k, (fmt, _) in RECIPES["q4i8"]["weights"].items()},
+    "act": dict(RECIPES["q4i8"]["act"]),
 }

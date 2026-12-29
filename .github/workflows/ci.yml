@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-test-package:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install standalone edge runtime, dev tools, CPU torch, and Triton
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --extra-index-url https://download.pytorch.org/whl/cpu torch triton
+          python -m pip install --no-deps -e ".[dev]"
+          python -m pip install msgpack numpy pillow safetensors sentencepiece websockets pytest ruff
+
+      - name: Lint with ruff
+        run: |
+          ruff check pi05_vllm pi05_train scripts bench tests
+
+      - name: Run standalone CPU & production hardening test suite
+        run: |
+          python -m pytest -q -m "not gpu" tests/test_cpu.py tests/test_edge_cpu.py tests/test_production_hardening.py tests/test_fast2x_pipeline.py tests/test_fast3x_pipeline.py
+
+      - name: Verify multi-arch Triton AOT compilation (0 register spills)
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+        run: |
+          python bench/aot_check.py --arches sm_87,sm_89,sm_110,sm_120 int8 w4a8 lane prefetch
+
+      - name: Verify standalone wheel build and bundled runtime assets
+        run: |
+          python -m pip install build
+          python -m build --wheel --no-isolation --outdir dist_ci
+          python -c "
+          import pathlib, zipfile
+          whl = next(pathlib.Path('dist_ci').glob('*.whl'))
+          names = set(zipfile.ZipFile(whl).namelist())
+          for req in (
+              'pi05_vllm/py.typed',
+              'pi05_vllm/ops/int8_gemm.py',
+              'pi05_vllm/_data/manifest.json',
+              'pi05_vllm/_data/profiles/sm89_l4.json',
+              'pi05_vllm/_data/profiles/sm89_l40s.json',
+              'pi05_vllm/_data/profiles/sm120_rtx.json',
+          ):
+              assert req in names, f'missing {req} in {whl}'
+          print('Wheel verified:', whl.name)
+          "
