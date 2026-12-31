@@ -21,8 +21,9 @@ import torch.nn.functional as F
 from pi05_vllm.arch_profiles import ArchProfile, detect_profile, load_profile_tiles
 from pi05_vllm.codec import Pi05DroidCodec
 from pi05_vllm.edge.loader import EdgeWeights, Fp8VitLinearOp, load_edge_weights
-from pi05_vllm.edge.preprocess import prepare_images_u8
-from pi05_vllm.lossy import LossyConfig
+from pi05_vllm.edge.preprocess import GpuImageResizer, prepare_raw_images_for_engine
+from pi05_vllm.lossy import LossyConfig, hier128_stage2_layer
+from pi05_vllm.openpi_compat import image_to_uint8
 from pi05_vllm.ops import vit_kernels as vk
 from pi05_vllm.ops.act_quant import add_rmsnorm_fp8, gelu_mul_fp8
 from pi05_vllm.ops.dense_attn import DEFAULT_PREFIX_ATTN_CONFIG, PrefixAttention
@@ -34,7 +35,13 @@ from pi05_vllm.ops.prefix_kernels import add_rmsnorm, gelu_mul
 from pi05_vllm.ops.quant_linear import Int4W4A8Int8Op, Int4W4A16Op, Int8W8A8Op, Lin4W4A8Op
 from pi05_vllm.ops.rope_stash import STASH_BLOCK, rope_cos_sin, rope_stash_direct, rope_stash_kv_batch, rope_stash_kv_only
 from pi05_vllm.ops.skinny_gemm import reset_splitk_locks, skinny_splitk, splitk_config
-from pi05_vllm.token_select import asym192_pool, merged_image_positions, merged_key_bias_tiers, pool2
+from pi05_vllm.token_select import (
+    asym192_pool,
+    hier128_wrist_pool,
+    merged_image_positions,
+    merged_key_bias_tiers,
+    pool2,
+)
 
 TEXT_BUCKET_STEP = 16
 
@@ -82,11 +89,11 @@ class EdgeEngine:
         profile: ArchProfile | None = None,
         device: str | torch.device = "cuda",
         max_text_tokens: int = 200,
-        wait_mode: str = "event",   # "event" (0% CPU, releases GIL) | "spin" (legacy busy-wait)
+        wait_mode: str = "event",    # "event" (0% CPU) | "hybrid" (250 us poll + event) | "spin" (busy-wait)
         gpu_resize: bool = True,
     ):
-        if wait_mode not in ("event", "spin"):
-            raise ValueError(f"wait_mode must be 'event' or 'spin', got {wait_mode!r}")
+        if wait_mode not in ("event", "hybrid", "spin"):
+            raise ValueError(f"wait_mode must be 'event', 'hybrid', or 'spin', got {wait_mode!r}")
         self.model_dir = str(model_dir)
         self.device = torch.device(device)
         if self.device.type != "cuda" or not torch.cuda.is_available():
@@ -109,9 +116,16 @@ class EdgeEngine:
         self.patch_size = int(cfg.vision_config.patch_size)
         self.grid = self.image_size // self.patch_size
         self.full_img_tokens = self.num_images * self.grid * self.grid
-        self.n_img = self.lossy.num_image_tokens(self.grid * self.grid, self.num_images, self.grid)
+        self.patch_row_start, self.patch_row_end = self.lossy.patch_rows(self.grid)
+        self.patches_per_cam = (self.patch_row_end - self.patch_row_start) * self.grid
+        self.n_img = self.lossy.num_image_tokens(self.patches_per_cam, self.num_images, self.grid)
         self.pos_offset = self.full_img_tokens - self.n_img
         self.merge_at = self.lossy.merge_layer
+        self.merge_at2 = (
+            hier128_stage2_layer(self.merge_at, len(self.w.vit_layers))
+            if (self.lossy.tokens == "hier128" and self.merge_at is not None)
+            else None
+        )
         self.horizon = int(cfg.action_horizon)
         self.action_dim = int(cfg.action_dim)
         self.max_text = _round_up(max_text_tokens, TEXT_BUCKET_STEP)
@@ -135,8 +149,28 @@ class EdgeEngine:
         cos, sin = rope_cos_sin(rope_len, self.head_dim, rope_theta)
         self.rope_cos = cos.to(self.device)
         self.rope_sin = sin.to(self.device)
-        if self.lossy.tokens in ("pool2", "asym192"):
-            img_pos = merged_image_positions(self.lossy.tokens, self.num_images, self.grid)
+        if self.lossy.tokens in ("pool2", "asym192", "hier128"):
+            if self.lossy.patches == "letterbox" and self.lossy.tokens == "pool2":
+                r0, r1 = self.patch_row_start, self.patch_row_end
+                per = self.grid * self.grid
+                img_pos = [
+                    c * per + y * self.grid + x
+                    for c in range(self.num_images)
+                    for y in range(r0, r1 - 1, 2)
+                    for x in range(0, self.grid - 1, 2)
+                ]
+            else:
+                img_pos = merged_image_positions(self.lossy.tokens, self.num_images, self.grid)
+            txt_pos = list(range(self.full_img_tokens, self.full_img_tokens + self.max_text))
+            self.positions = torch.tensor(img_pos + txt_pos, dtype=torch.int64, device=self.device)
+        elif self.lossy.patches == "letterbox":
+            r0, r1 = self.patch_row_start, self.patch_row_end
+            per = self.grid * self.grid
+            img_pos = [
+                c * per + p
+                for c in range(self.num_images)
+                for p in range(r0 * self.grid, r1 * self.grid)
+            ]
             txt_pos = list(range(self.full_img_tokens, self.full_img_tokens + self.max_text))
             self.positions = torch.tensor(img_pos + txt_pos, dtype=torch.int64, device=self.device)
         else:
@@ -181,6 +215,7 @@ class EdgeEngine:
         self._init_staging_buffers()
         self._side: torch.cuda.Stream | None = None
         self.graphs: dict[int, torch.cuda.CUDAGraph] = {}
+        self._resizers: dict[tuple[int, int], GpuImageResizer] = {}
         self._denoise_graph: torch.cuda.CUDAGraph | None = None
         self.pool = None
         self.done = torch.cuda.Event(blocking=True)
@@ -283,8 +318,8 @@ class EdgeEngine:
 
     def _vit_attn(self, qkv: torch.Tensor, cam_seqs: tuple[int, ...], heads: int, hd: int, scale: float,
                   attn_out: torch.Tensor) -> None:
-        if self.profile.vit_attn == "triton" and len(cam_seqs) == 2 and all(s % 64 == 0 for s in cam_seqs):
-            if cam_seqs[0] != cam_seqs[1] or sum(cam_seqs) <= 256:
+        if self.profile.vit_attn == "triton" and len(cam_seqs) == 2 and all(s % 32 == 0 for s in cam_seqs):
+            if cam_seqs[0] != cam_seqs[1] or sum(cam_seqs) <= 320:
                 vk.vit_attention_varlen(qkv, cam_seqs, heads, hd, scale, out=attn_out)
                 return
         attn_bm = (vk.TUNED_VIT_ATTN or vk.DEFAULT_VIT_ATTN_CONFIG).block_m
@@ -309,30 +344,42 @@ class EdgeEngine:
     def _encode_images_and_text(self, tb: int) -> torch.Tensor:
         w = self.w
         n_img = self.num_images
-        seq = self.grid * self.grid
+        r0, r1 = self.patch_row_start, self.patch_row_end
+        seq = self.patches_per_cam
         d = int(w.config.vision_config.hidden_size)
         rows = n_img * seq
         if self.profile.vit_triton and self.image_size % self.patch_size == 0:
-            h = vk.patch_embed(self.pixels, w.patch_w_nhwc_bf16, w.patch_b32, w.pos_emb32, patch_size=self.patch_size)
+            h = vk.patch_embed(
+                self.pixels, w.patch_w_nhwc_bf16, w.patch_b32, w.pos_emb32,
+                patch_size=self.patch_size, row_start=r0, row_end=r1,
+            )
         else:
             x = self.pixels.permute(0, 3, 1, 2).float() / 255.0 * 2.0 - 1.0
             emb = F.conv2d(x, w.patch_w32, w.patch_b32, stride=self.patch_size)
-            h = (emb.flatten(2).transpose(1, 2) + w.pos_emb32).to(torch.bfloat16).reshape(rows, d).contiguous()
+            h_full = (emb.flatten(2).transpose(1, 2) + w.pos_emb32).to(torch.bfloat16)
+            if (r0, r1) != (0, self.grid):
+                h_full = h_full[:, r0 * self.grid : r1 * self.grid]
+            h = h_full.reshape(rows, d).contiguous()
         heads = int(w.config.vision_config.num_attention_heads)
         hd = d // heads
         scale = hd ** -0.5
         eps = float(w.config.vision_config.layer_norm_eps)
         cam_seqs: tuple[int, ...] = (seq,) * n_img
         attn_out = torch.empty(rows, d, dtype=torch.bfloat16, device=self.device)
+        q_half = (self.grid // 2) * (self.grid // 2)
 
         for li, layer in enumerate(w.vit_layers):
             if li == self.merge_at:
                 if self.lossy.tokens == "pool2":
-                    h = pool2(h, n_img, self.grid, self.grid).contiguous()
-                    cam_seqs = ((self.grid // 2) * (self.grid // 2),) * n_img
-                elif self.lossy.tokens == "asym192":
+                    h = pool2(h, n_img, r1 - r0, self.grid).contiguous()
+                    cam_seqs = (((r1 - r0) // 2) * (self.grid // 2),) * n_img
+                elif self.lossy.tokens in ("asym192", "hier128"):
                     h = asym192_pool(h, self.grid).contiguous()
-                    cam_seqs = ((self.grid // 2) * (self.grid // 2), self.grid * (self.grid // 2))
+                    cam_seqs = (q_half, self.grid * (self.grid // 2))
+                attn_out = torch.empty_like(h)
+            if self.merge_at2 is not None and li == self.merge_at2:
+                h = hier128_wrist_pool(h, self.grid).contiguous()
+                cam_seqs = (q_half, q_half)
                 attn_out = torch.empty_like(h)
 
             qkv_pq = getattr(layer.qkv, "prequant", None)
@@ -348,11 +395,14 @@ class EdgeEngine:
             mid = self._vit_linear(layer.fc1, x2, bias=layer.fc1_bias, gelu=True)
             self._vit_linear(layer.fc2, self._vit_prequant(mid, fc2_pq), bias=layer.fc2_bias, residual=h, out=h)
 
+        if self.merge_at2 is not None and self.merge_at2 >= len(w.vit_layers):
+            h = hier128_wrist_pool(h, self.grid).contiguous()
+
         proj_pq = getattr(w.proj, "prequant", None)
         feats = self._vit_layer_norm(h, w.post_ln_w, w.post_ln_b, eps, proj_pq)
         img = self._vit_linear(w.proj, feats, bias=w.proj_b)
         if self.merge_at is None and self.lossy.tokens == "pool2":
-            img = pool2(img, n_img, self.grid, self.grid).contiguous()
+            img = pool2(img, n_img, r1 - r0, self.grid).contiguous()
         elif self.merge_at is None and self.lossy.tokens == "asym192":
             img = asym192_pool(img, self.grid).contiguous()
         txt = F.embedding(self.text_ids[:tb], w.embed_tokens) * w.normalizer
@@ -549,6 +599,7 @@ class EdgeEngine:
             if self._closed:
                 return
             self.graphs.clear()
+            self._resizers.clear()
             self._denoise_graph = None
             self.pool = None
             self._side = None
@@ -577,12 +628,33 @@ class EdgeEngine:
                     self._prime_staging(tb)
                     self.graphs[tb] = self._capture_body(lambda tb=tb: self._forward(tb))
 
+    def _get_resizer(self, in_h: int, in_w: int) -> GpuImageResizer:
+        key = (in_h, in_w)
+        resizer = self._resizers.get(key)
+        if resizer is None:
+            if self.pool is None:
+                self.pool = torch.cuda.graph_pool_handle()
+            resizer = GpuImageResizer(
+                self.num_images, in_h, in_w, self.image_size, self.pixels, pool=self.pool
+            )
+            self._resizers[key] = resizer
+        return resizer
+
     def _wait_done(self) -> None:
         if self.wait_mode == "event":
             self.done.synchronize()  # cudaEventBlockingSync: sleeps in OS futex (~0-5% CPU) and releases GIL
-        else:
+            return
+        if self.wait_mode == "spin":
             while not self.done_spin.query():
                 pass
+            return
+        # "hybrid": bounded 250 us spin-poll for sub-millisecond jobs, then zero-CPU blocking event fallback.
+        deadline = time.perf_counter() + 0.00025
+        while not self.done_spin.query():
+            if time.perf_counter() >= deadline:
+                self.done.record()
+                self.done.synchronize()
+                break
 
     @torch.inference_mode()
     def infer(self, images_u8, token_ids: Sequence[int], noise: np.ndarray | None = None,
@@ -590,7 +662,9 @@ class EdgeEngine:
         """Run one captured CUDA-graph inference pass.
 
         Args:
-            images_u8: Sequence of `[224, 224, 3]` uint8 CPU arrays, or a `[num_images, 224, 224, 3]` uint8 CUDA tensor.
+            images_u8: Sequence of uniform-shape `[H, W, 3]` uint8 CPU arrays (resized in-graph via
+                `GpuImageResizer` when `(H, W) != (image_size, image_size)` and `gpu_resize=True`),
+                or a `[num_images, image_size, image_size, 3]` uint8 CUDA tensor.
             token_ids: Prompt + state token IDs (`len(token_ids) <= max_text_tokens`).
             noise: Optional explicit initial flow noise `[horizon, action_dim]` float32 (must be finite).
             seed: Optional RNG seed when `noise` is omitted.
@@ -605,11 +679,25 @@ class EdgeEngine:
             if tb not in self.graphs:
                 self.capture(t)
             gpu_imgs = isinstance(images_u8, torch.Tensor) and images_u8.is_cuda
+            resizer: GpuImageResizer | None = None
             if not gpu_imgs:
                 if len(images_u8) != self.num_images:
                     raise ValueError(f"expected {self.num_images} images, got {len(images_u8)}")
-                for k in range(self.num_images):
-                    np.copyto(self.np_pixels[k], images_u8[k], casting="no")
+                shapes = {im.shape for im in images_u8}
+                target_shape = (self.image_size, self.image_size, 3)
+                if len(shapes) == 1 and next(iter(shapes)) == target_shape:
+                    for k in range(self.num_images):
+                        np.copyto(self.np_pixels[k], images_u8[k], casting="no")
+                elif self.gpu_resize and len(shapes) == 1:
+                    h_in, w_in, ch = next(iter(shapes))
+                    if ch != 3:
+                        raise ValueError(f"expected 3-channel uint8 images, got shape {(h_in, w_in, ch)}")
+                    resizer = self._get_resizer(h_in, w_in)
+                    for k in range(self.num_images):
+                        np.copyto(resizer.np_raw[k], images_u8[k], casting="no")
+                else:
+                    for k in range(self.num_images):
+                        np.copyto(self.np_pixels[k], image_to_uint8(images_u8[k], self.image_size), casting="no")
             self.np_ids[:t] = token_ids
             self.np_ids[t:tb] = 0
             self.np_len[0] = self.n_img + t
@@ -631,6 +719,10 @@ class EdgeEngine:
                 if gpu_imgs:
                     self.d_in[self.off_ids :].copy_(self.h_in[self.off_ids :], non_blocking=True)
                     self.pixels.copy_(images_u8, non_blocking=True)
+                elif resizer is not None:
+                    resizer.d_raw.copy_(resizer.h_raw, non_blocking=True)
+                    self.d_in[self.off_ids :].copy_(self.h_in[self.off_ids :], non_blocking=True)
+                    resizer.graph.replay()
                 else:
                     self.d_in.copy_(self.h_in, non_blocking=True)
                 self.graphs[tb].replay()
@@ -766,8 +858,10 @@ class EdgePolicy:
         ids = self.codec.prompt_ids_only(parsed)
         raw_imgs = ([parsed.exterior_image, parsed.wrist_image]
                     if hasattr(parsed, "exterior_image") else [parsed.image, parsed.wrist_image])
-        imgs = prepare_images_u8(raw_imgs, self.engine.image_size,
-                                 gpu_resize=self.engine.gpu_resize, device=self.engine.device)
+        imgs = prepare_raw_images_for_engine(
+            raw_imgs, self.engine.image_size,
+            gpu_resize=self.engine.gpu_resize, device=self.engine.device,
+        )
         t_prep = time.perf_counter()
         noise = obs.get("noise")
         seed = obs.get("seed")

@@ -434,6 +434,9 @@ def _calibrate_torch(args, names: list[str]) -> None:
         )
         return torch.from_numpy(arr).to(dev)
 
+    n_text = config.text_config.num_hidden_layers
+    kv_only_layers = calib_cfg.kv_only_layers(n_text)
+
     def run_prefix(imgs_np: np.ndarray, ids: list[int]):
         imgs_t = torch.from_numpy(imgs_np).unsqueeze(0).to(dev)
         if calib_cfg.patches == "letterbox":
@@ -441,16 +444,16 @@ def _calibrate_torch(args, names: list[str]) -> None:
             tok = model.vision(imgs_t.flatten(0, 1), patches=patches).view(1, -1, model.cfg["text_config"]["hidden_size"])
             ipos = letterbox_positions(imgs_t.shape[1], dev)
             h, pos, valid, _, pos0 = assemble(model, tok, ipos, None, [ids], imgs_t.shape[1])
-            kv = model.prefix(h, pos, valid, skip=calib_cfg.skip_layers)
+            kv = model.prefix(h, pos, valid, skip=calib_cfg.skip_layers, kv_only=kv_only_layers)
             return kv, valid, pos0, None
         if calib_cfg.tokens == "all" and calib_cfg.merge_layer is None and calib_cfg.prop == "none":
             h, pos, valid, pos0 = pack_prefix(model, imgs_t, [ids])
-            kv = model.prefix(h, pos, valid, skip=calib_cfg.skip_layers)
+            kv = model.prefix(h, pos, valid, skip=calib_cfg.skip_layers, kv_only=kv_only_layers)
             return kv, valid, pos0, None
         return encode_student_prefix(
             model, imgs_t, [ids],
-            tokens=calib_cfg.tokens, merge_vit=calib_cfg.merge_layer,
-            prop=calib_cfg.prop, skip=calib_cfg.skip_layers,
+            tokens=calib_cfg.tokens, patches=calib_cfg.patches, merge_vit=calib_cfg.merge_layer,
+            prop=calib_cfg.prop, skip=calib_cfg.skip_layers, kv_only=kv_only_layers,
         )
 
     def rel_l2(a: np.ndarray, b: np.ndarray) -> float:
@@ -505,8 +508,6 @@ def _calibrate_torch(args, names: list[str]) -> None:
         model.__dict__.pop("lin", None)
     print(f"  statistics (torch): {time.time() - t1:.1f} s", flush=True)
 
-    n_text = config.text_config.num_hidden_layers
-    kv_only_layers = calib_cfg.kv_only_layers(n_text)
     kv_only_paths = {
         f"prefix_lm.layers.{i}.{p}"
         for i in kv_only_layers

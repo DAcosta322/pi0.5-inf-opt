@@ -51,12 +51,20 @@ import re
 PATCH_MODES = ("all", "letterbox")
 KERNELS = ("fake", "vllm", "quack", "cublas", "best", "group", "triton", "w4a16")
 PATCH_SELECTOR = re.compile(r"(stride|contrast):(\d+)")
-SELECTOR = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2|asym192")  # token_select.SPEC (no torch import here)
+SELECTOR = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2|asym192|hier128")  # token_select.SPEC (no torch import here)
 LETTERBOX_ROWS = (3, 13)  # patch rows kept for 180x320 frames resized with padding to 224x224 (content: rows 49-174)
 
 
 PROP_BIAS = 1.3828125    # lever prop: log 4 rounded to bf16 (2x2 pooled cells)
 PROP_BIAS_2 = 0.69140625  # lever prop: log 2 rounded to bf16 (1x2 horizontal-pair cells in asym192)
+
+
+def hier128_stage2_layer(merge_at: int, n_vit: int) -> int:
+    """Second-stage SigLIP wrist 2x1 vertical pooling layer for `tokens=hier128` (after 4 middle `asym192` layers).
+
+    Clamped to `n_vit` so small synthetic models with `n_vit <= merge_at + 4` pool right before `post_layernorm`.
+    """
+    return min(int(merge_at) + 4, int(n_vit))
 
 
 def vit_layer_groups(n_layers: int, par: tuple[int, int] | None) -> list[list[int]]:
@@ -92,15 +100,17 @@ class LossyConfig:
         if self.patches not in PATCH_MODES and not PATCH_SELECTOR.fullmatch(self.patches):
             raise ValueError(f"patches must be all | letterbox | stride:K | contrast:K, got {self.patches!r}")
         if PATCH_SELECTOR.fullmatch(self.patches) and (
-            self.tokens in ("pool2", "asym192") or self.tokens.startswith("stride:")
+            self.tokens in ("pool2", "asym192", "hier128") or self.tokens.startswith("stride:")
         ):
             raise ValueError(f"tokens={self.tokens} needs the full patch grid, not patches={self.patches}")
         if not (self.tokens in ("all", "camera0", "learned") or re.fullmatch(r"random:\d+", self.tokens)
                 or SELECTOR.fullmatch(self.tokens)):
-            raise ValueError(f"tokens must be all | camera0 | random:N | stride:N[:S] | pool2 | asym192 | "
+            raise ValueError(f"tokens must be all | camera0 | random:N | stride:N[:S] | pool2 | asym192 | hier128 | "
                              f"coverage:N[:S] | learned, got {self.tokens!r}")
-        if self.tokens == "asym192" and (self.patches != "all" or self.compress != "none"):
-            raise ValueError("tokens=asym192 needs patches=all and compress=none")
+        if self.tokens in ("asym192", "hier128") and (self.patches != "all" or self.compress != "none"):
+            raise ValueError(f"tokens={self.tokens} needs patches=all and compress=none")
+        if self.tokens == "hier128" and self.merge == "none":
+            raise ValueError("tokens=hier128 requires merge=vit:K (two-stage ViT merging)")
         if not re.fullmatch(r"[a-z0-9_]+", self.weights):
             raise ValueError(f"weights must be bf16 or an artifact name ([a-z0-9_]+), got {self.weights!r}")
         if self.kernels not in KERNELS:
@@ -137,13 +147,13 @@ class LossyConfig:
         if self.merge != "none":
             if not (re.fullmatch(r"vit:(\d+)", self.merge) and int(self.merge.split(":")[1]) <= 26):
                 raise ValueError(f"merge must be none | vit:K (0 <= K <= 26), got {self.merge!r}")
-            if self.tokens not in ("pool2", "asym192") or self.patches != "all" or self.compress != "none":
-                raise ValueError("merge=vit:K needs tokens=pool2|asym192, patches=all and compress=none")
+            if self.tokens not in ("pool2", "asym192", "hier128") or self.patches != "all" or self.compress != "none":
+                raise ValueError("merge=vit:K needs tokens=pool2|asym192|hier128, patches=all and compress=none")
         if self.prop != "none":
             if self.prop not in ("prefix", "expert", "both"):
                 raise ValueError(f"prop must be none | prefix | expert | both, got {self.prop!r}")
-            if self.tokens not in ("pool2", "asym192") or self.compress != "none":
-                raise ValueError("prop=... needs tokens=pool2|asym192 and compress=none")
+            if self.tokens not in ("pool2", "asym192", "hier128") or self.compress != "none":
+                raise ValueError("prop=... needs tokens=pool2|asym192|hier128 and compress=none")
             if self.prop != "prefix" and self.schedule.startswith(("par", "picard")):
                 raise ValueError("prop=expert|both does not run with parallel-in-time schedules")
         if self.vitdrop != "none":
@@ -314,6 +324,13 @@ class LossyConfig:
                     f"got num_cameras={num_cameras}, patches_per_camera={patches_per_camera}, grid={grid}"
                 )
             return (grid // 2) * (grid // 2) + grid * (grid // 2)
+        if self.tokens == "hier128":
+            if num_cameras != 2 or patches_per_camera != grid * grid or grid % 2:
+                raise ValueError(
+                    f"tokens=hier128 needs 2 cameras on an even square grid, "
+                    f"got num_cameras={num_cameras}, patches_per_camera={patches_per_camera}, grid={grid}"
+                )
+            return 2 * (grid // 2) * (grid // 2)
         if self.tokens == "learned":
             from pi05_vllm.addons import compressor_tokens
 

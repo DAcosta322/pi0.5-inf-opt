@@ -48,6 +48,7 @@ Operational scripts for setting up environments, converting openpi checkpoints, 
 |---|---|
 | [`run_2x_program.py`](run_2x_program.py) | Budget-tracked, reproducible Phase-1 (`fast2x`, `2.13–7.97×`) Modal orchestration CLI (`--dry-run`, `--detach --stage all`, `--stage scorecard`). |
 | [`run_phase2_program.py`](run_phase2_program.py) | Budget-tracked, reproducible Phase-2 (`fast3x`, `3.60–9.16×`) Modal orchestration CLI (`--dry-run`, `--detach --stage all`, `--stage scorecard`). |
+| [`run_phase3_program.py`](run_phase3_program.py) | Budget-tracked, reproducible Phase-3 (`fast5x` + `droid-r1-2x`, `4.61–10.97×`) Modal orchestration CLI (`--dry-run`, `--detach --stage all`, `--stage scorecard`). |
 | [`modal_jobs.sh`](modal_jobs.sh) | CLI for Modal GPU shells (`sh rtx/l4/l40s/b200`), detached job submission (`submit`), log inspection (`list`, `out`, `log`), and volume pulls (`pull`). |
 | [`modal_app.py`](modal_app.py), [`modal_dispatch.py`](modal_dispatch.py) | Modal application definition mounting the `pi05-vol` volume and dispatching multi-step jobs. |
 | [`modal_spend.py`](modal_spend.py) | Summarizes project Modal billing spend (`pi05-*` apps) from Modal's billing report. |

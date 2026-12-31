@@ -53,6 +53,10 @@ TUNED_VIT: dict[tuple[int, int, bool], VitGemmConfig] = {
     (2048, 16384, True): VitGemmConfig(128, 128, 128, 8, 8, 3),  # down fp8
     (16384, 2048, True): VitGemmConfig(64, 128, 64, 8, 4, 3),  # pruned ffn=8192 gate_up fp8
     (2048, 8192, True): VitGemmConfig(64, 128, 128, 8, 4, 3),  # pruned ffn=8192 down fp8
+    (12288, 2048, True): VitGemmConfig(64, 128, 64, 8, 4, 3),  # pruned ffn=6144 gate_up fp8
+    (2048, 6144, True): VitGemmConfig(64, 128, 128, 8, 4, 3),  # pruned ffn=6144 down fp8
+    (20480, 2048, True): VitGemmConfig(64, 128, 64, 8, 4, 3),  # pruned ffn=10240 gate_up fp8
+    (2048, 10240, True): VitGemmConfig(64, 128, 128, 8, 4, 3),  # pruned ffn=10240 down fp8
 }
 TUNED_VIT_SMALL: dict[tuple[int, int, bool], VitGemmConfig] = {}
 
@@ -373,11 +377,14 @@ def _patch_embed_kernel(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     BLOCK_K: tl.constexpr,
+    ROW_START: tl.constexpr = 0,
+    ROWS_KEPT: tl.constexpr = 16,
 ):
     """Fused uint8 NHWC patch embedding: `[n_img, H, W, 3]` u8 -> `(u8 * 2/255 - 1) @ W^T + bias + pos_emb` bf16.
 
     Replaces 7 PyTorch/cuDNN fp32 conv2d + permute + normalize + pos_emb launches with a single Tensor-Core GEMM.
     `w_ptr` is `[N, K_PAD]` bf16 in `(dy, dx, ch)` order (zero-padded from `K_REAL = PATCH * PATCH * 3` to `K_PAD`).
+    Supports optional vertical row cropping (`[ROW_START, ROW_START + ROWS_KEPT)`) for `patches=letterbox`.
     """
     pid = tl.program_id(0)
     num_m = tl.cdiv(M, BLOCK_M)
@@ -388,15 +395,16 @@ def _patch_embed_kernel(
     rows_m = tl.where(offs_m < M, offs_m, 0).to(tl.int64)
     rows_n = tl.where(offs_n < N, offs_n, 0).to(tl.int64)
 
-    patches_per_img: tl.constexpr = GRID * GRID
+    patches_per_img: tl.constexpr = ROWS_KEPT * GRID
     img_stride: tl.constexpr = GRID * PATCH * GRID * PATCH * 3
     row_stride: tl.constexpr = GRID * PATCH * 3
     patch_row_bytes: tl.constexpr = PATCH * 3
 
     c = rows_m // patches_per_img
-    p = rows_m % patches_per_img
-    py = p // GRID
-    px = p % GRID
+    p_local = rows_m % patches_per_img
+    py = ROW_START + p_local // GRID
+    px = p_local % GRID
+    p = py * GRID + px
     base_pix = c * img_stride + (py * PATCH) * row_stride + px * patch_row_bytes
 
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
@@ -427,13 +435,19 @@ def patch_embed(
     pos_emb32: torch.Tensor,
     *,
     patch_size: int = 14,
+    row_start: int = 0,
+    row_end: int | None = None,
     out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Single-kernel Triton SigLIP patch embedding from `[n_img, H, W, 3]` uint8 to `[n_img * grid^2, D]` bf16."""
+    """Single-kernel Triton SigLIP patch embedding from `[n_img, H, W, 3]` uint8 to `[n_img * rows_kept * grid, D]` bf16."""
     n_img, h, w_im, ch = pixels_u8.shape
     assert h == w_im and ch == 3 and h % patch_size == 0 and pixels_u8.is_contiguous()
     grid = h // patch_size
-    m = n_img * grid * grid
+    r0 = int(row_start)
+    r1 = grid if row_end is None else int(row_end)
+    assert 0 <= r0 < r1 <= grid, (r0, r1, grid)
+    rows_kept = r1 - r0
+    m = n_img * rows_kept * grid
     n, k_pad = patch_w_nhwc_bf16.shape
     k_real = patch_size * patch_size * 3
     assert k_pad >= k_real and k_pad % 64 == 0 and patch_w_nhwc_bf16.dtype == torch.bfloat16
@@ -459,6 +473,8 @@ def patch_embed(
         BLOCK_M=bm,
         BLOCK_N=bn,
         BLOCK_K=bk,
+        ROW_START=r0,
+        ROWS_KEPT=rows_kept,
         num_warps=4,
         num_stages=2,
     )
@@ -543,13 +559,14 @@ def vit_attention_varlen(
     out: torch.Tensor | None = None,
     block_m: int | None = None,
 ) -> torch.Tensor:
-    """Single-launch SigLIP attention supporting 2 cameras with equal or unequal seq lengths (multiples of 64)."""
+    """Single-launch SigLIP attention supporting 2 cameras with equal or unequal seq lengths (multiples of 32)."""
     assert len(cam_seqs) == 2
     s0, s1 = int(cam_seqs[0]), int(cam_seqs[1])
     d = heads * hd
     rows = s0 + s1
+    bn = 64 if (s0 % 64 == 0 and s1 % 64 == 0) else 32
     bm = block_m if block_m is not None else (16 if rows <= 256 else 32)
-    assert s0 % 64 == 0 and s1 % 64 == 0 and s0 % bm == 0 and s1 % bm == 0, (cam_seqs, bm)
+    assert s0 % bn == 0 and s1 % bn == 0 and s0 % bm == 0 and s1 % bm == 0, (cam_seqs, bm, bn)
     assert qkv.shape == (rows, 3 * d) and qkv.is_contiguous()
     d0 = 1 << (hd.bit_length() - 1)
     d1 = 0 if d0 == hd else max(16, triton.next_power_of_2(hd - d0))
@@ -566,7 +583,7 @@ def vit_attention_varlen(
         D_MODEL=d,
         HD=hd,
         BLOCK_M=bm,
-        BLOCK_N=64,
+        BLOCK_N=bn,
         D0=d0,
         D1=max(d1, 16),
         num_warps=4,

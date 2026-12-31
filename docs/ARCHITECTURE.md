@@ -16,35 +16,35 @@ This document explains how `pi05_vllm` executes Physical Intelligence's **π0.5*
 
 π0.5 couples three transformer components at batch size 1 (single-robot control):
 
-1. **SigLIP-So400M Vision Encoder** (27 layers, width `1152`, 16 heads, 256 patches per 224×224 camera) + multimodal linear projector (`1152 -> 2048`).
-2. **Bidirectional PaliGemma-2B Prefix** (18 layers, width `2048`, 8 Q heads, 1 shared K/V head, `head_dim=256`). Encodes all image tokens (`512`) plus prompt/state text tokens (`<= 200`) and writes per-layer post-RoPE K/V tensors into a flat **K/V stash**. In production presets (`depth=skip:2`), layers `15–17` project K/V only (SwiftKV-style), skipping Q/O/MLP.
-3. **Flow-Matching Action Expert** (18 layers, width `1024`, 8 Q heads, 1 shared K/V head, adaptive RMSNorm conditioned on flow timestep `t`). Integrates `dx/dt = v(x, t)` from Gaussian noise (`t=1`) to normalized actions (`t=0`) over `H = 15` horizon steps (`action_dim = 32`), optionally refined by a learned residual `SamplerHead`.
+1. **SigLIP-So400M Vision Encoder** (27 layers in `a17` / `11–15` layers in pruned `fast2x`/`fast3x`/`fast5x`/`droid-r1-2x` students, width `1152`, 16 heads, 256 patches per 224×224 camera, optionally merged `512 -> 192` at `merge=vit:3` via `asym192`) + multimodal linear projector (`1152 -> 2048`).
+2. **Bidirectional PaliGemma-2B Prefix** (18 layers in `a17` / `7–14` layers with `FFN=6144` or `8192` in pruned students, width `2048`, 8 Q heads, 1 shared K/V head, `head_dim=256`). Encodes all image tokens (`192`–`512`) plus prompt/state text tokens (`<= 200`) and writes per-layer post-RoPE K/V tensors into a flat **K/V stash**. In production presets (`depth=skip:2`), the final 3 layers project K/V only (SwiftKV-style), skipping Q/O/MLP.
+3. **Flow-Matching Action Expert** (18 layers in `a17` / `7–14` layers in pruned students, width `1024`, 8 Q heads, 1 shared K/V head, adaptive RMSNorm conditioned on flow timestep `t`). Integrates `dx/dt = v(x, t)` from Gaussian noise (`t=1`) to normalized actions (`t=0`) over `H = 10` (LIBERO) or `15` (DROID) horizon steps (`action_dim = 32`), in `K=1` (`fast3x`/`fast5x`) or `K=2` (`a17`/`fast2x`/`droid-r1-2x`) passes refined by a learned residual `SamplerHead`.
 
 ```text
   Robot Observation (DROID or LIBERO)
-    ├── 2x RGB Images [H, W, 3] uint8  ──► GPU bilinear resize-with-pad ──► [2, 224, 224, 3]
-    ├── Robot State (joints + gripper)  ──► Quantile normalize + 256-bin digitize ──┐
-    └── Task Prompt ("put marker...")   ──► Cached SentencePiece composer ──────────┴─► token_ids [T]
-                                                                                         │
-  ┌───────────────────────────────── Single CUDA Graph Replay ───────────────────────────▼──────────────┐
+    ├── 2x RGB Images [H, W, 3] uint8  ──► Pinned in-graph GPU bilinear resize-with-pad ──► [2, 224, 224, 3]
+    ├── Robot State (joints + gripper)  ──► Quantile normalize + 256-bin digitize ──────────┐
+    └── Task Prompt ("put marker...")   ──► Cached SentencePiece composer ──────────────────┴─► token_ids [T]
+                                                                                                 │
+  ┌───────────────────────────────── Single CUDA Graph Replay ───────────────────────────────────▼──────┐
   │                                                                                                     │
   │  [Stage 1: Vision & Embed]                                                                          │
-  │    pixels [2, 224, 224, 3] ─► SigLIP 27L (FP8 / lin4 / W4A16) ─► Projector ─► img [512, 2048]       │
-  │    text_ids [tb]           ─► Gemma Embed * sqrt(2048)        ──────────────► txt [tb, 2048]        │
+  │    pixels [2, 224, 224, 3] ─► SigLIP 11–27L (FP8 / lin4 / W4A8-INT8, opt. asym192) ─► img [I, 2048] │
+  │    text_ids [tb]           ─► Gemma Embed * sqrt(2048)        ──────────────────────► txt [tb, 2048]│
   │                                                                                                     │
-  │  [Stage 2: Bidirectional Prefix (18L)]                                                              │
-  │    h [512 + tb, 2048] ─► Layers 0..14 (Full Attn + Quant MLP) ─► kv_stash[0..14, :P, 512]           │
-  │                       ─► Layers 15..17 (KV-only, depth=skip:2) ─► kv_stash[15..17, :P, 512]         │
+  │  [Stage 2: Bidirectional Prefix (7–18L, FFN 6144–16384)]                                            │
+  │    h [I + tb, 2048] ─► Full Layers (Full Attn + Quant MLP)        ─► kv_stash[0..L-4, :P, 512]      │
+  │                     ─► Final 3 Layers (KV-only, depth=skip:2)     ─► kv_stash[L-3..L-1, :P, 512]    │
   │                                                                                                     │
-  │  [Stage 3: Action Expert Denoising (K passes, default K=2 + SamplerHead)]                           │
-  │    noise [15, 32] ─► action_in ─► 18L Skinny Split-K GEMM + Fused AdaRMS + Expert Attn(kv_stash)    │
-  │                   ─► action_out ─► Euler/Extrapolated Update ─► SamplerHead ─► actions [15, 32]     │
+  │  [Stage 3: Action Expert Denoising (K=1 or K=2 passes + SamplerHead)]                               │
+  │    noise [H, 32] ─► action_in ─► 7–18L Skinny Split-K GEMM + Fused AdaRMS + Expert Attn(kv_stash)   │
+  │                  ─► action_out ─► Euler/MeanFlow Update ─► SamplerHead ─► actions [H, 32]           │
   └─────────────────────────────────────────────────────────────────────────────────────────────────────┘
-                                                                                         │
-                                 Quantile unnormalize (+ delta actions for LIBERO) ◄─────┘
+                                                                                                 │
+                                 Quantile unnormalize (+ delta actions for LIBERO) ◄─────────────┘
                                                     │
                                                     ▼
-                                      Robot Actions [15, 8] float64 (finite-checked)
+                                      Robot Actions [H, 8] float64 (finite-checked)
 ```
 
 ---
@@ -53,24 +53,24 @@ This document explains how `pi05_vllm` executes Physical Intelligence's **π0.5*
 
 [`../pi05_vllm/edge/runtime.py`](../pi05_vllm/edge/runtime.py) (`EdgeEngine` and `EdgePolicy`) bypasses vLLM completely (`vllm_imported: false`):
 
-- **Direct Packed Loading ([`../pi05_vllm/edge/loader.py`](../pi05_vllm/edge/loader.py)):** Reads `safetensors` shards (or single-file `model.safetensors`) and quantization artifacts directly into packed GPU operands without allocating temporary `bf16` duplicates (`1.7–3.2 GB` weights, `<4.3 GB` peak VRAM).
-- **Single Pinned Staging Buffer:** Packs `[pixels | text_ids | slot_len | noise]` into one contiguous pinned host tensor (`h_in`) copied to GPU (`d_in`) in a single non-blocking H2D DMA per call.
+- **Direct Packed Loading ([`../pi05_vllm/edge/loader.py`](../pi05_vllm/edge/loader.py)):** Reads `safetensors` shards (or single-file `model.safetensors`) and quantization artifacts directly into packed GPU operands without allocating temporary `bf16` duplicates (`0.29–3.2 GB` weights, `<1.3–4.3 GB` peak VRAM).
+- **Single Pinned Staging Buffer & In-Graph 2-Camera Resizer ([`../pi05_vllm/edge/preprocess.py`](../pi05_vllm/edge/preprocess.py)):** Packs `[pixels | text_ids | slot_len | noise]` into one contiguous pinned host tensor (`h_in`) copied to GPU (`d_in`) in a single non-blocking H2D DMA per call, with a dedicated CUDA-graph `GpuImageResizer` cutting host+resize+D2H overhead to `~0.25 ms` bit-exact with `resize_with_pad_gpu`.
 - **16-Token CUDA-Graph Buckets:** Captures one CUDA graph per padded text-length bucket (`16, 32, ..., 208`), while the true sequence length `slot_len` lives in device memory so attention kernels mask padding without re-capturing.
-- **Zero-Spin Event Synchronization:** Waits on `torch.cuda.Event(blocking=True)` (`wait_mode="event"`), releasing Python's GIL and sleeping in an OS futex (`2–9%` host CPU instead of `100%` busy-spin).
+- **Zero-Spin Event Synchronization:** Waits on `torch.cuda.Event(blocking=True)` (`wait_mode="event"` default; plus opt-in bounded `250 µs` spin-poll `"hybrid"` mode with blocking fallback), releasing Python's GIL and sleeping in an OS futex (`2–9%` host CPU instead of `100%` busy-spin).
 - **Single-Worker Server Serialization ([`../pi05_vllm/serve.py`](../pi05_vllm/serve.py)):** `StrictService` serializes both WebSocket and POSIX shared-memory (`ShmServer`) requests onto one dedicated GPU thread so static CUDA-graph buffers are never mutated concurrently, with optional latest-frame-wins queue dropping (`drop_stale=True`).
 
 ---
 
 ## Subsystem Map of `pi05_vllm/`
 
-The 36 modules in [`../pi05_vllm/`](../pi05_vllm) belong to five cohesive subsystems:
+The 55 Python modules in [`../pi05_vllm/`](../pi05_vllm) belong to five cohesive subsystems:
 
 ### 1. Standalone Edge Runtime & GPU Profiles
 | Module | Responsibility |
 |---|---|
 | [`pi05_vllm/edge/runtime.py`](../pi05_vllm/edge/runtime.py) | `EdgeEngine` (CUDA-graph vision/prefix/expert runtime) and `EdgePolicy` (OpenPI-compatible wrapper). |
 | [`pi05_vllm/edge/loader.py`](../pi05_vllm/edge/loader.py) | Direct `safetensors` + quantization-artifact loader building `EdgeWeights` without `vllm`. |
-| [`pi05_vllm/edge/preprocess.py`](../pi05_vllm/edge/preprocess.py) | GPU aspect-preserving bilinear resize-with-pad matching `openpi_client` PIL resizing. |
+| [`pi05_vllm/edge/preprocess.py`](../pi05_vllm/edge/preprocess.py) | `GpuImageResizer` (pinned in-graph 2-camera GPU aspect-preserving bilinear resize-with-pad) matching `openpi_client` PIL resizing. |
 | [`pi05_vllm/arch_profiles.py`](../pi05_vllm/arch_profiles.py) | `ArchProfile` auto-detection (`sm_87`, `sm_89`, `sm_110`, `sm_120`) and tuned kernel tile loading. |
 | [`pi05_vllm/manifest.py`](../pi05_vllm/manifest.py) | Preset registry (`results/manifest.json` + bundled `_data/manifest.json`), SHA-256 verification, and `pi05-manifest` CLI. |
 
@@ -108,11 +108,12 @@ The 36 modules in [`../pi05_vllm/`](../pi05_vllm) belong to five cohesive subsys
 | [`pi05_vllm/lossy.py`](../pi05_vllm/lossy.py) | Immutable `LossyConfig` specification and SHA-256 `digest()` uniquely naming every output-changing configuration. |
 | [`pi05_vllm/flow.py`](../pi05_vllm/flow.py) | OpenPI fp32 flow-matching timestep accumulation (`flow_timesteps`) and sinusoidal time embeddings (`posemb_sincos`). |
 | [`pi05_vllm/sampler.py`](../pi05_vllm/sampler.py) | `FlowSchedule` (`euler<N>`, fitted extrapolated grids) and experimental `ParallelSchedule`. |
-| [`pi05_vllm/quant_formats.py`](../pi05_vllm/quant_formats.py) | Quantization formats (`fp8_channel`, `mxfp8`, `nvfp4`, `mxfp4`, `int4_g128`, `lin4`), RTN, and blockwise GPTQ. |
-| [`pi05_vllm/quant_fold.py`](../pi05_vllm/quant_fold.py) | Exact pre-quantization reparameterizations (norm folding, smooth scaling, Hadamard rotation). |
-| [`pi05_vllm/quant_apply.py`](../pi05_vllm/quant_apply.py) | `CheckpointReader` (sharded & single-file `safetensors`), quantization recipes, artifact I/O, and model weight swapping. |
-| [`pi05_vllm/addons.py`](../pi05_vllm/addons.py) | Learned `SamplerHead` (residual action refinement) and `TokenCompressor` add-ons. |
-| [`pi05_vllm/token_select.py`](../pi05_vllm/token_select.py) | Post-SigLIP / in-SigLIP image-token pooling and selectors (`stride`, `pool2`, `asym192`, `coverage`). |
+| [`pi05_vllm/quant_formats.py`](../pi05_vllm/quant_formats.py) | Quantization formats (`fp8_channel`, `int8_channel`, `mxfp8`, `nvfp4`, `mxfp4`, `int4_g128`, `lin4`), RTN, and blockwise GPTQ (including non-uniform 4.5-bit `lin4`). |
+| [`pi05_vllm/quant_fold.py`](../pi05_vllm/quant_fold.py) | Exact pre-quantization reparameterizations (norm folding, smooth scaling, Walsh–Hadamard & `TreeWY64` rotation hooks). |
+| [`pi05_vllm/treewy.py`](../pi05_vllm/treewy.py) | `TreeWY64` learnable binary-tree Householder WY orthogonal rotations ($Q = I - WY^T$, commuting with LayerNorm) + GeGLU scaling folded 100% offline into checkpoint weights (`0.00 ms` runtime cost). |
+| [`pi05_vllm/quant_apply.py`](../pi05_vllm/quant_apply.py) | `CheckpointReader` (sharded & single-file `safetensors`), Phase-0/1/2/3 recipes (`q1v*`, `q4a8*`, `q8i4e`, `q4i8*`), `action_out_proj` checkpoint identity verification, and weight swapping. |
+| [`pi05_vllm/addons.py`](../pi05_vllm/addons.py) | Learned `SamplerHead` (`blocks=0` linear or `blocks=1`/`2` residual refinement + per-dim `noise_scale_vec`) and `TokenCompressor` add-ons. |
+| [`pi05_vllm/token_select.py`](../pi05_vllm/token_select.py) | Post-SigLIP / in-SigLIP image-token pooling and selectors (`stride`, `pool2`, `asym192`, `hier128`, `coverage`). |
 
 ### 5. vLLM Out-of-Tree Plugin & Experimental Lanes
 | Module | Responsibility |
@@ -130,10 +131,10 @@ The 36 modules in [`../pi05_vllm/`](../pi05_vllm) belong to five cohesive subsys
 ### Weight Formats
 | Format | Bits / Weight | Block Size (along K) | Storage & Compute |
 |---|---|---|---|
-| `fp8_channel` | 8.0 | Per output channel | E4M3 weights + fp32 row scale; per-token dynamic E4M3 activations (W8A8, `q1v`/`q1v_p2`). |
-| `int8_channel` | 8.0 | Per output channel | Symmetric signed int8 weights + fp32 row scale; per-token int8 activations (`q8i4e`, attention/proj in `q4i8`). |
-| `lin4` | 4.5 | 16 | 1 base byte + 16 4-bit nibbles mapping to an E4M3 sub-grid; unpacked in registers to E4M3×E4M3 tensor-core ops (W4A8, `q4a8_*`). |
-| `int4_g128` | 4.25 | 128 | Symmetric signed int4 `[-8, 7]` + fp32 group scale; executes either as W4A8-INT8 Tensor-Core `s8×s8→s32` (`q4i8`, SM87–SM120) or W4A16 (`q4w16`) / skinny expert GEMM. |
+| `fp8_channel` | 8.0 | Per output channel | E4M3 weights + fp32 row scale; per-token dynamic E4M3 activations (W8A8, `q1v` / `q1v_p2` / `q1v_p3`). |
+| `int8_channel` | 8.0 | Per output channel | Symmetric signed int8 weights + fp32 row scale; per-token int8 activations (`q8i4e`, attention/proj in `q4i8` / `q4i8_p3`). |
+| `lin4` | 4.5 | 16 | 1 base byte + 16 4-bit nibbles mapping to an E4M3 sub-grid; unpacked in registers to E4M3×E4M3 tensor-core ops (W4A8, `q4a8_*`, `q4a8_p3`). |
+| `int4_g128` | 4.25 | 128 | Symmetric signed int4 `[-8, 7]` + fp32 group scale; executes either as W4A8-INT8 Tensor-Core `s8×s8→s32` (`q4i8` / `q4i8_p3`, SM87–SM120) or W4A16 (`q4w16`) / skinny expert GEMM. |
 | `nvfp4` | 4.5 | 16 | FP4 E2M1 codes + E4M3 block scale × tensor global scale; native SM100/SM110/SM120 FP4 tensor cores (W4A4). |
 
 ### Architecture Profiles (`ArchProfile`)
@@ -163,8 +164,8 @@ The 36 modules in [`../pi05_vllm/`](../pi05_vllm) belong to five cohesive subsys
 | `head_dtype` | `fp32` | **Yes** | Runtime dtype of `SamplerHead` parameters (`fp32` or `bf16`). |
 | `noise` | `1` | **Yes** | Initial Gaussian noise multiplier `G` (widens spread for few-step grids). |
 | `noisekeep` | `none` | **Yes** | Action dimension index kept at unscaled noise (`1.0`) when `noise != 1` (e.g. `7` for DROID gripper). |
-| `patches` | `all` | FastPath only | Pre-SigLIP patch selection (`letterbox`, `stride:K`, `contrast:K`). |
-| `tokens` | `all` | **Yes** (`pool2`, `asym192`) | Image-token pooling/pruning (`pool2`, `asym192` in `EdgeEngine`; plus `camera0`, `random:N`, `stride:N[:S]`, `coverage:N[:S]`, `learned` in FastPath). |
+| `patches` | `all` | **Yes** (`letterbox`; `stride:K`, `contrast:K` in FastPath) | Pre-SigLIP patch selection (`letterbox` row slicing in `EdgeEngine`; `stride:K`, `contrast:K` in FastPath). |
+| `tokens` | `all` | **Yes** (`pool2`, `asym192`, `hier128`) | Image-token pooling/pruning (`pool2`, `asym192`, `hier128` in `EdgeEngine`; plus `camera0`, `random:N`, `stride:N[:S]`, `coverage:N[:S]`, `learned` in FastPath). |
 | `compress` | `none` | FastPath only | Learned `TokenCompressor` (`results/train/<name>/compressor.pt`). |
 | `freeze` | `none` | FastPath only | `img:L` — freeze image tokens as K/V-only from Gemma layer `L` onward. |
 | `merge` | `none` | **Yes** (`vit:K`) | `vit:K` — pool SigLIP tokens (`pool2` or `asym192`) before vision layer `K`. |

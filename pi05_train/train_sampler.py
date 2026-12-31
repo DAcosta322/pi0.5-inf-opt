@@ -45,6 +45,7 @@ from pi05_train.data import collate, eval_frames  # noqa: E402
 from pi05_train.distill import CacheSet, TrainSet  # noqa: E402
 from pi05_train.heads import SamplerHead  # noqa: E402
 from pi05_train.model import Pi05Torch, assemble, pack_prefix  # noqa: E402
+from pi05_vllm.lossy import LETTERBOX_ROWS, LossyConfig  # noqa: E402
 from pi05_vllm.token_select import asym192_pool, merged_image_positions, merged_key_bias_tiers  # noqa: E402
 
 
@@ -64,20 +65,31 @@ def encode_student_prefix(
     ids: list[list[int]],
     *,
     tokens: str = "all",
+    patches: str = "all",
     merge_vit: int | None = None,
     prop: str = "none",
     skip: int = 0,
+    kv_only: frozenset[int] = frozenset(),
 ):
-    """Run vision + prefix with optional early ViT merging (`pool2` / `asym192`), proportional attention, and skip."""
+    """Run vision + prefix with optional `patches=letterbox`, early ViT merging (`pool2`/`asym192`/`hier128`), prop, skip, and kv_only."""
+    if patches == "letterbox":
+        r0, r1 = LETTERBOX_ROWS
+        lb = torch.arange(r0 * 16, r1 * 16, device=imgs.device)
+        b, cams = imgs.shape[:2]
+        tok = model.vision(imgs.flatten(0, 1), patches=lb).view(b, cams * len(lb), -1)
+        ipos = torch.cat([256.0 * c + lb.float() for c in range(cams)])
+        h, pos, valid, _, pos0 = assemble(model, tok, ipos, None, ids, cams)
+        kv = model.prefix(h, pos, valid, skip=skip, kv_only=kv_only)
+        return kv, valid, pos0, None
     if tokens == "all" and merge_vit is None and prop == "none":
         h, pos, valid, pos0 = pack_prefix(model, imgs, ids)
-        kv = model.prefix(h, pos, valid, skip=skip)
+        kv = model.prefix(h, pos, valid, skip=skip, kv_only=kv_only)
         return kv, valid, pos0, None
     b, cams = imgs.shape[:2]
     if merge_vit is not None:
-        pool_mode = "asym192" if tokens == "asym192" else "pool2"
+        pool_mode = tokens if tokens in ("asym192", "hier128") else "pool2"
         tok = model.vision(imgs.flatten(0, 1), pool_at=merge_vit, pool_mode=pool_mode)
-        rows = tok if pool_mode == "asym192" else tok.view(b, cams * tok.shape[1], -1)
+        rows = tok if pool_mode in ("asym192", "hier128") else tok.view(b, cams * tok.shape[1], -1)
     else:
         full = model.vision(imgs.flatten(0, 1)).view(b, cams * 256, -1)
         if tokens == "asym192":
@@ -89,12 +101,12 @@ def encode_student_prefix(
             rows = full
     ipos = (
         torch.tensor(merged_image_positions(tokens, cams), device=rows.device, dtype=torch.float32)
-        if tokens in ("pool2", "asym192")
+        if tokens in ("pool2", "asym192", "hier128")
         else torch.arange(cams * 256, device=rows.device, dtype=torch.float32)
     )
     img_bias = _merged_bias_tensor(tokens, cams, rows.device) if prop != "none" else None
     h, pos, valid, bias, pos0 = assemble(model, rows, ipos, img_bias, ids, cams)
-    kv = model.prefix(h, pos, valid, bias=bias if prop in ("prefix", "both") else None, skip=skip)
+    kv = model.prefix(h, pos, valid, bias=bias if prop in ("prefix", "both") else None, skip=skip, kv_only=kv_only)
     exp_bias = bias if prop in ("expert", "both") else None
     return kv, valid, pos0, exp_bias
 
@@ -153,10 +165,14 @@ def student(model: Pi05Torch, kv, valid, pos0, eps, grid: Grid, head: SamplerHea
     return x if head is None else head(hid, x, eps)
 
 
-def loss_fn(pred, target, robot: int, w_first: int = 8, tail_weight: float = 0.25):
+def loss_fn(pred, target, robot: int, w_first: int = 8, tail_weight: float = 0.25,
+            dim_w: torch.Tensor | None = None):
     w = torch.full((pred.shape[-2],), tail_weight, device=pred.device)
     w[:w_first] = 1.0
-    err = (pred[..., :robot] - target[..., :robot]).pow(2).mean(-1)  # [B, S, H]
+    sq = (pred[..., :robot] - target[..., :robot]).pow(2)
+    if dim_w is not None:
+        sq = sq * dim_w.to(pred.device, sq.dtype)
+    err = sq.mean(-1)  # [B, S, H]
     return (err * w).sum(-1).mean() / w.sum()
 
 
@@ -171,7 +187,9 @@ def evaluate(
     batch: int = 16,
     skip: int = 0,
     *,
+    kv_only: frozenset[int] = frozenset(),
     tokens: str = "all",
+    patches: str = "all",
     merge_vit: int | None = None,
     prop: str = "none",
     ref_model: Pi05Torch | None = None,
@@ -182,7 +200,7 @@ def evaluate(
 
     stats = {k: {"mse": [], "mean_s": [], "mean_t": [], "var_s": [], "var_t": []} for k in ("head", "plain", "c4")}
     gen = torch.Generator(device=model.device).manual_seed(1234)
-    has_student_levers = tokens != "all" or merge_vit is not None or prop != "none"
+    has_student_levers = tokens != "all" or patches != "all" or merge_vit is not None or prop != "none" or bool(kv_only)
     memo = {} if ref_memo is None else ref_memo
     for i in range(0, len(frames), batch):
         items = [frames[j] for j in range(i, min(i + batch, len(frames)))]
@@ -206,7 +224,8 @@ def evaluate(
                     memo[i] = target
         if deployed or skip or has_student_levers or ref_model is not None or i in memo:
             kv, valid, pos0, exp_bias = encode_student_prefix(
-                model, imgs, ids, tokens=tokens, merge_vit=merge_vit, prop=prop, skip=skip
+                model, imgs, ids, tokens=tokens, patches=patches, merge_vit=merge_vit, prop=prop, skip=skip,
+                kv_only=kv_only,
             )
         else:
             kv, valid, pos0, exp_bias = kvr, validr, pos0r, None
@@ -225,13 +244,88 @@ def evaluate(
     out = {}
     for k, st in stats.items():
         cat = {n: torch.cat(v) for n, v in st.items()}
-        sd_t = cat["var_t"].mean(dim=(0, 1)).sqrt()  # [robot]: pooled within-frame std of the teacher
+        sd_t = cat["var_t"].mean(dim=(0, 1)).sqrt().clamp(min=1e-6)  # [robot]: pooled within-frame std of the teacher
         shift = ((cat["mean_s"] - cat["mean_t"]).mean(dim=(0, 1)) / sd_t).abs()  # per dim, seed-std units
         out[k] = {"mse": float(cat["mse"].mean()),
                   "spread": float((cat["var_s"].mean(dim=(0, 1)).sqrt() / sd_t).mean()),
                   "spread_min_dim": float((cat["var_s"].mean(dim=(0, 1)).sqrt() / sd_t).min()),
                   "shift_max": float(shift.max()), "shift_argmax": int(shift.argmax())}
     return out
+
+
+@torch.no_grad()
+def calibrate_head_on_dev(
+    model: Pi05Torch,
+    frames: list,
+    head: SamplerHead,
+    grid: Grid,
+    robot: int,
+    ref_memo: dict[int, torch.Tensor],
+    *,
+    samples: int = 16,
+    batch: int = 16,
+    skip: int = 0,
+    kv_only: frozenset[int] = frozenset(),
+    tokens: str = "all",
+    patches: str = "all",
+    merge_vit: int | None = None,
+    prop: str = "none",
+    target_spread: float = 0.995,
+) -> dict:
+    """Closed-form dev post-calibration of per-dim spread (`log_g_vec`) and mean shift (`head` output bias).
+
+    Uses ONLY `dev` frames and `ref_memo` (zero test-set access). Folds cleanly into `head.pt` parameters.
+    """
+    head.eval()
+
+    def _measure():
+        gen = torch.Generator(device=model.device).manual_seed(1234)
+        ms_l, mt_l, vs_l, vt_l = [], [], [], []
+        for i in range(0, len(frames), batch):
+            items = [frames[j] for j in range(i, min(i + batch, len(frames)))]
+            imgs, ids, _ = collate(items)
+            imgs = imgs.to(model.device)
+            eps = torch.randn(len(items), samples, model.horizon, model.action_dim, device=model.device, generator=gen)
+            target = ref_memo[i]
+            kv, valid, pos0, exp_bias = encode_student_prefix(
+                model, imgs, ids, tokens=tokens, patches=patches, merge_vit=merge_vit, prop=prop, skip=skip,
+                kv_only=kv_only,
+            )
+            o = student(model, kv, valid, pos0, eps, grid, head, False, bias=exp_bias)
+            o8, t8 = o[:, :, :8, :robot].float(), target[:, :, :8, :robot].float()
+            ms_l.append(o8.mean(1).cpu())
+            mt_l.append(t8.mean(1).cpu())
+            vs_l.append(o8.var(1).cpu())
+            vt_l.append(t8.var(1).cpu())
+        ms, mt = torch.cat(ms_l), torch.cat(mt_l)
+        vs, vt = torch.cat(vs_l), torch.cat(vt_l)
+        sd_s = vs.mean(dim=(0, 1)).sqrt().clamp(min=1e-6)
+        sd_t = vt.mean(dim=(0, 1)).sqrt().clamp(min=1e-6)
+        return (ms - mt).mean(dim=(0, 1)), sd_s / sd_t, sd_t
+
+    # 1. Two damped multiplicative updates on per-dim (or scalar) noise scale to hit target_spread (~0.995)
+    for _ in range(2):
+        _, ratio, _ = _measure()
+        step = (target_spread / ratio.clamp(min=0.5, max=2.0)).log().clamp(-0.25, 0.25)
+        if grid.log_g_vec is not None:
+            grid.log_g_vec.data[:robot] += 0.85 * step.to(grid.log_g_vec.device)
+        else:
+            grid.log_g.data += 0.85 * float(step.mean())
+
+    # 2. Exact per-dim output bias centering (zeroes systematic dev shift)
+    bias_err, ratio_after, sd_t = _measure()
+    if head.linear is not None:
+        head.linear.bias.data[:robot] -= bias_err.to(head.linear.bias.device, head.linear.bias.dtype)
+    elif head.out is not None:
+        head.out[-1].bias.data[:robot] -= bias_err.to(head.out[-1].bias.device, head.out[-1].bias.dtype)
+
+    bias_final, ratio_final, _ = _measure()
+    return {
+        "spread_before_bias": [round(float(x), 4) for x in ratio_after],
+        "spread_after": [round(float(x), 4) for x in ratio_final],
+        "shift_after_max": round(float((bias_final.abs() / sd_t).max()), 5),
+        "bias_corr": [round(float(x), 5) for x in bias_err],
+    }
 
 
 def main() -> None:
@@ -267,13 +361,21 @@ def main() -> None:
     p.add_argument("--cache-model", default=None, help="checkpoint the caches were built with (default --model)")
     p.add_argument("--weights", default=None, help="deployed numerics: a quantisation artifact (e.g. q1v)")
     p.add_argument("--skip", type=int, default=0, help="the student's prefix at depth=skip:N")
-    p.add_argument("--tokens", default=None, choices=("all", "pool2", "asym192"),
+    p.add_argument("--kv-only", default=None,
+                   help="the student's prefix at depth=kv:A.B.C (default: inherit from config.json['distilled'] when --skip 0)")
+    p.add_argument("--tokens", default=None, choices=("all", "pool2", "asym192", "hier128"),
                    help="image token layout (default: inherit from model config.json['distilled'], else 'all')")
+    p.add_argument("--patches", default=None, choices=("all", "letterbox"),
+                   help="SigLIP patch mode (default: inherit from model config.json['distilled'], else 'all')")
     p.add_argument("--merge-vit", type=int, default=None,
                    help="early SigLIP merge layer (default: inherit from model config.json['distilled'])")
     p.add_argument("--prop", default=None, choices=("none", "prefix", "expert", "both"),
                    help="proportional attention lever (default: inherit from model config.json['distilled'])")
     p.add_argument("--tail-weight", type=float, default=0.25, help="loss weight on action steps >= 8 (default 0.25)")
+    p.add_argument("--whiten", action="store_true",
+                   help="weight robot dims by normalized 1/sigma_d^2 seed-std units from dev reference")
+    p.add_argument("--calibrate-dev", action="store_true",
+                   help="post-calibrate per-dim spread (log_g_vec) and output bias on dev frames after training")
     p.add_argument("--init-head", default=None, help="warm-start SamplerHead & grid from a previously trained head.pt")
     p.add_argument("--out", required=True)
     args = p.parse_args()
@@ -293,21 +395,32 @@ def main() -> None:
     model = Pi05Torch(args.model, device=args.device, dtype=getattr(torch, args.dtype))
     robot = int(model.cfg.get("robot_action_dim", 8))
     dnote = model.cfg.get("distilled") or {}
+    if args.patches is None:
+        args.patches = dnote.get("patches", "all")
     if args.tokens is None:
         args.tokens = dnote.get("tokens", "all")
-        if args.merge_vit is None and args.tokens in ("pool2", "asym192"):
+        if args.merge_vit is None and args.tokens in ("pool2", "asym192", "hier128"):
             args.merge_vit = dnote.get("merge_vit")
-        if args.prop is None and args.tokens in ("pool2", "asym192"):
+        if args.prop is None and args.tokens in ("pool2", "asym192", "hier128"):
             args.prop = dnote.get("prop", "none")
     if args.prop is None:
         args.prop = "none"
-    if args.merge_vit is not None and args.tokens not in ("pool2", "asym192"):
-        raise SystemExit("--merge-vit requires --tokens pool2 or asym192")
-    if args.prop != "none" and args.tokens not in ("pool2", "asym192"):
-        raise SystemExit("--prop requires --tokens pool2 or asym192")
+    if args.kv_only is None:
+        args.kv_only = "none" if args.skip else str(dnote.get("kv_only") or "none")
+    if args.kv_only != "none" and args.skip:
+        raise SystemExit("--kv-only and --skip cannot be combined")
+    kv_only_set = (
+        frozenset()
+        if args.kv_only == "none"
+        else LossyConfig.parse(f"depth=kv:{args.kv_only}").kv_only_layers(model.L)
+    )
+    if args.merge_vit is not None and args.tokens not in ("pool2", "asym192", "hier128"):
+        raise SystemExit("--merge-vit requires --tokens pool2, asym192, or hier128")
+    if args.prop != "none" and args.tokens not in ("pool2", "asym192", "hier128"):
+        raise SystemExit("--prop requires --tokens pool2, asym192, or hier128")
     numerics = None
-    if (args.weights or args.skip) and not args.teacher_cache:
-        raise SystemExit("--weights / --skip need --teacher-cache: the targets must come from the original model")
+    if (args.weights or args.skip or kv_only_set) and not args.teacher_cache:
+        raise SystemExit("--weights / --skip / --kv-only need --teacher-cache: the targets must come from the original model")
     if args.weights:
         from pi05_train import fakequant
 
@@ -373,8 +486,8 @@ def main() -> None:
     def run_eval(step):
         head.eval()
         r = evaluate(
-            model, dev, head, grid, robot, skip=args.skip,
-            tokens=args.tokens, merge_vit=args.merge_vit, prop=args.prop,
+            model, dev, head, grid, robot, skip=args.skip, kv_only=kv_only_set,
+            tokens=args.tokens, patches=args.patches, merge_vit=args.merge_vit, prop=args.prop,
             ref_model=ref_holder["model"], ref_memo=ref_memo,
         )
         head.train()
@@ -389,6 +502,16 @@ def main() -> None:
         ref_holder["model"] = None
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+    sigma_w: torch.Tensor | None = None
+    dim_w: torch.Tensor | None = None
+    if args.whiten and ref_memo:
+        with torch.no_grad():
+            ref_all = torch.cat([v[:, :, :8, :robot].float().cpu() for v in ref_memo.values()], dim=0)
+            sigma_w = ref_all.var(dim=1).mean(dim=(0, 1)).sqrt().clamp(min=1e-3).to(model.device)
+            dim_w = 1.0 / sigma_w.pow(2)
+            dim_w = dim_w / dim_w.mean()
+            emit({"event": "whiten", "sigma": [round(float(x), 5) for x in sigma_w.cpu()],
+                  "dim_w": [round(float(x), 3) for x in dim_w.cpu()]})
     step, t_start, seen = 0, time.time(), 0
     clock["start"] = t_start
     while step < args.steps:
@@ -396,7 +519,8 @@ def main() -> None:
             with torch.no_grad():
                 kv, valid, pos0, exp_bias = encode_student_prefix(
                     model, imgs.to(model.device, non_blocking=True), ids,
-                    tokens=args.tokens, merge_vit=args.merge_vit, prop=args.prop, skip=args.skip,
+                    tokens=args.tokens, patches=args.patches, merge_vit=args.merge_vit, prop=args.prop,
+                    skip=args.skip, kv_only=kv_only_set,
                 )
                 if cache is None:
                     eps = torch.randn(len(ids), args.samples, model.horizon, model.action_dim, device=model.device)
@@ -411,13 +535,15 @@ def main() -> None:
                     target = fin[:, pick].to(model.device, non_blocking=True)
                     fin_all = fin.to(model.device, non_blocking=True)
             pred = student(model, kv, valid, pos0, eps, grid, head, grad=args.learn_grid, bias=exp_bias)
-            loss = loss_fn(pred, target, robot, tail_weight=args.tail_weight)
+            loss = loss_fn(pred, target, robot, tail_weight=args.tail_weight, dim_w=dim_w)
             if args.energy_weight > 0:
                 from pi05_train.train_distill import energy_distance
 
-                loss = loss + args.energy_weight * energy_distance(
-                    pred[:, :, :8, :robot].float(), fin_all[:, :, :8, :robot].float(), pair=pick
-                ).mean()
+                ex_s = pred[:, :, :8, :robot].float()
+                ex_y = fin_all[:, :, :8, :robot].float()
+                if sigma_w is not None:
+                    ex_s, ex_y = ex_s / sigma_w, ex_y / sigma_w
+                loss = loss + args.energy_weight * energy_distance(ex_s, ex_y, pair=pick).mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -438,6 +564,14 @@ def main() -> None:
             run_eval(step)
             save(step)
             break
+    if args.calibrate_dev and ref_memo:
+        cal = calibrate_head_on_dev(
+            model, dev, head, grid, robot, ref_memo, skip=args.skip, kv_only=kv_only_set,
+            tokens=args.tokens, patches=args.patches, merge_vit=args.merge_vit, prop=args.prop,
+        )
+        emit({"event": "calibrate_dev", "step": step, **cal})
+        run_eval(step)
+        save(step)
     emit({"event": "done", "steps": step, "minutes": round((time.time() - t_start) / 60, 1),
           "max_mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if torch.cuda.is_available() else None})
 

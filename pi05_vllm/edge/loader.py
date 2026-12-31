@@ -348,8 +348,8 @@ def _tensor_nbytes(obj) -> int:
 def _validate_edge_lossy_config(lossy_cfg: LossyConfig) -> None:
     """Enforce the production lever subset supported by `EdgeEngine`."""
     if (
-        lossy_cfg.patches != "all"
-        or lossy_cfg.tokens not in ("all", "pool2", "asym192")
+        lossy_cfg.patches not in ("all", "letterbox")
+        or lossy_cfg.tokens not in ("all", "pool2", "asym192", "hier128")
         or lossy_cfg.compress != "none"
         or lossy_cfg.freeze != "none"
         or (lossy_cfg.merge != "none" and lossy_cfg.merge_layer is None)
@@ -359,7 +359,8 @@ def _validate_edge_lossy_config(lossy_cfg: LossyConfig) -> None:
     ):
         raise ValueError(
             "EdgeEngine supports production levers (weights, depth, schedule, head, head_dtype, "
-            f"noise, noisekeep, tokens=all|pool2|asym192, merge=vit:K, prop), got {lossy_cfg.label()!r}"
+            f"noise, noisekeep, patches=all|letterbox, tokens=all|pool2|asym192|hier128, merge=vit:K, prop), "
+            f"got {lossy_cfg.label()!r}"
         )
 
 

@@ -1,0 +1,15 @@
+{
+  "head": "libero_fast5x_h",
+  "spec": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_p3_libero_fast5x,kernels=triton,depth=skip:2,head=libero_fast5x_h,head_dtype=bf16",
+  "tag": "q4a8",
+  "clean": 0.9,
+  "clean_n": 10,
+  "task8": 0.55,
+  "task8_n": 20,
+  "crop": 0.8,
+  "crop_n": 20,
+  "blur": 0.95,
+  "blur_n": 20,
+  "errors": 0,
+  "pass": true
+}

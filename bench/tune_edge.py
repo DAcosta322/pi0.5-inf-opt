@@ -199,12 +199,17 @@ def _tune_small_m(args, dev: torch.device, prof, result: dict) -> None:
             result["timings_us"][f"int8_small:{key}"] = round(best_ms * 1e3, 1)
             print(f"  int8_small     {key} (M={m}): {best_ms * 1e3:.1f} us  cfg={tuple(best_cfg)}", flush=True)
 
-    # 4. Small-M W4A8-INT8 (`int4_w4a8_int8_gemm`, all arches)
+    # 4. Small-M W4A8-INT8 (`int4_w4a8_int8_gemm`, all arches; includes q4i8_p3 attn/proj shapes)
     w4i8_shapes = [
         (2 * ffn, 2048, m_pre),
         (2048, ffn, m_pre),
+        (2560, 2048, m_pre),
+        (2048, 2048, m_pre),
         (4352, 1152, m_vit),
         (4304, 1152, m_vit),
+        (3456, 1152, m_vit),
+        (1152, 1152, m_vit),
+        (2048, 1152, m_vit),
     ]
     for n, k, m in w4i8_shapes:
         a = torch.randint(-127, 128, (m, k), device=dev, dtype=torch.int8)
@@ -279,6 +284,9 @@ def main() -> None:
     p.add_argument("--m-prefix", type=int, default=192, help="padded prefix row count for --small-m (default 192)")
     p.add_argument("--seq-prefix", type=int, default=188, help="active prefix seq length for --small-m (default 188)")
     p.add_argument("--ffn", type=int, default=8192, help="pruned Gemma FFN width for --small-m (default 8192)")
+    p.add_argument("--tune-ffn-main", action="store_true",
+                   help="with --small-m: also tune (2*ffn, 2048) and (2048, ffn) into main w4a8/w4a8_int8/gemm tables "
+                        "(for M > 256 letterbox runs such as M_vit=320, M_pre=384 without touching FFN=16384 keys)")
     p.add_argument("--merge-into", default=None,
                    help="existing profile JSON to merge tuned sections into (preserves M=576 a17 keys)")
     args = p.parse_args()
@@ -303,6 +311,14 @@ def main() -> None:
             "timings_us": {},
         }
         _tune_small_m(args, dev, prof, result)
+        if args.tune_ffn_main:
+            # Promote disjoint pruned-FFN keys (e.g. FFN=10240 or 6144) into main tables for M > 256 (letterbox).
+            ffn = args.ffn
+            ffn_keys = {f"{2 * ffn},2048", f"2048,{ffn}"}
+            for src_sec, dst_sec in (("w4a8_small", "w4a8"), ("int8_small", "int8"), ("w4a8_int8_small", "w4a8_int8")):
+                sub = {k: v for k, v in result.get(src_sec, {}).items() if k in ffn_keys}
+                if sub:
+                    result.setdefault(dst_sec, {}).update(sub)
         if args.merge_into:
             src_p = pathlib.Path(args.merge_into)
             if not src_p.exists():

@@ -1,0 +1,91 @@
+{
+  "device": {
+    "name": "NVIDIA L4",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 58,
+    "vram_mb": 22614.2
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/droid_fast5x",
+    "action_horizon": 15,
+    "action_dim": 8,
+    "lossy": "tokens=asym192,weights=q4i8_p3_droid_fast5x,kernels=triton,depth=skip:2,head=droid_fast5x_h_orin,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "2d409777e947",
+    "arch_profile": {
+      "name": "sm89_l4",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l4.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1288.0,
+    "quant_summary": {
+      "weights": "q4i8_p3_droid_fast5x",
+      "formats": {
+        "int4_g128": 87,
+        "int8_channel": 11
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 33.66,
+  "peak_allocated_mb": 1469.0,
+  "cpu_util_pct_back_to_back": 26.5,
+  "stages_ms": {
+    "vision_embed": 2.769,
+    "prefix": 2.281,
+    "denoise": 0.965,
+    "total": 6.181
+  },
+  "wall_ms": {
+    "n": 200,
+    "mean": 6.778,
+    "p50": 6.755,
+    "p90": 6.976,
+    "p99": 7.556,
+    "p999": 9.921,
+    "max": 10.508
+  },
+  "gpu_ms": {
+    "n": 200,
+    "mean": 5.91,
+    "p50": 5.895,
+    "p90": 6.058,
+    "p99": 6.249,
+    "p999": 6.802,
+    "max": 6.898
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 100,
+    "mean": 6.424,
+    "p50": 6.409,
+    "p90": 6.515,
+    "p99": 6.87,
+    "p999": 7.015,
+    "max": 7.031
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 8.8,
+  "vllm_imported": false
+}

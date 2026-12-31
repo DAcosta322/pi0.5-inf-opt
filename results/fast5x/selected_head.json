@@ -1,0 +1,13 @@
+{
+  "passes": 1,
+  "blocks": 1,
+  "arch": "7L/11L",
+  "arch_preset": "fast5x_asym",
+  "topology": "asym192",
+  "merge_vit": 3,
+  "img_tokens": 192,
+  "ffn_keep": 6144,
+  "head_fp8": "libero_fast5x_h_fp8",
+  "head_q4": "libero_fast5x_h",
+  "head_orin": "libero_fast5x_h_orin"
+}

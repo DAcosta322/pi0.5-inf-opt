@@ -349,3 +349,6 @@ class CacheSet:
         loc = [self.trainset.locate(int(n)) for n in ns]
         parts = [self.caches[k].trajectory([i]) for k, i in loc]
         return tuple(torch.cat([p[j] for p in parts]) for j in range(3))
+
+    def final(self, ns) -> torch.Tensor:
+        return self.trajectory(ns)[2]

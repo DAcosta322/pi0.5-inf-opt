@@ -20,12 +20,12 @@ import re
 
 import torch
 
-SPEC = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2|asym192")
+SPEC = re.compile(r"(stride|coverage):(\d+)(?::(\d+))?|pool2|asym192|hier128")
 COVERAGE_SIGMA = 2.0
 
 
 def parse(tokens: str) -> tuple[str, int | None, int]:
-    """(kind, N, exterior percent) for a selector spec; N is None for pool2 / asym192."""
+    """(kind, N, exterior percent) for a selector spec; N is None for pool2 / asym192 / hier128."""
     m = SPEC.fullmatch(tokens)
     if m is None:
         raise ValueError(f"not a selector spec: {tokens!r}")
@@ -33,6 +33,8 @@ def parse(tokens: str) -> tuple[str, int | None, int]:
         return "pool2", None, 50
     if tokens == "asym192":
         return "asym192", None, 33
+    if tokens == "hier128":
+        return "hier128", None, 50
     share = int(m.group(3)) if m.group(3) else 50
     if not 0 <= share <= 100:
         raise ValueError(f"{tokens}: exterior share must be a percentage")
@@ -121,12 +123,43 @@ def asym192_pool(feats: torch.Tensor, grid: int = 16) -> torch.Tensor:
     raise ValueError(f"asym192_pool expected [2*{per}, d] or [B, 2, {per}, d], got {tuple(feats.shape)}")
 
 
+def hier128_wrist_pool(feats: torch.Tensor, grid: int = 16) -> torch.Tensor:
+    """Stage-2 vertical 2x1 wrist pooling for `tokens=hier128` (`16x8 -> 8x8 = 64` wrist tokens).
+
+    Accepts:
+      - `[3*q, d]` (EdgeEngine flat `[64 ext | 128 wrist]`) -> `[2*q, d]` (`[64 ext | 64 wrist]`),
+      - `[B, 3*q, d]` (batched `[64 ext | 128 wrist]`) -> `[B, 2*q, d]`,
+      - `[B, 2*q, d]` (Pi05Torch wrist-only `[B, 128, d]`) -> `[B, q, d]`.
+    """
+    if grid % 2:
+        raise ValueError(f"hier128_wrist_pool requires an even grid, got grid={grid}")
+    q = (grid // 2) * (grid // 2)
+    d = feats.shape[-1]
+    if feats.dim() == 2 and feats.shape[0] == 3 * q:
+        c0 = feats[:q]
+        c1 = feats[q:].view(grid // 2, 2, grid // 2, d).float().mean(dim=1).reshape(q, d).to(feats.dtype)
+        return torch.cat([c0, c1], dim=0)
+    if feats.dim() == 3 and feats.shape[1] == 3 * q:
+        b = feats.shape[0]
+        c0 = feats[:, :q]
+        c1 = feats[:, q:].view(b, grid // 2, 2, grid // 2, d).float().mean(dim=2).reshape(b, q, d).to(feats.dtype)
+        return torch.cat([c0, c1], dim=1)
+    if feats.dim() == 3 and feats.shape[1] == 2 * q:
+        b = feats.shape[0]
+        return feats.view(b, grid // 2, 2, grid // 2, d).float().mean(dim=2).reshape(b, q, d).to(feats.dtype)
+    raise ValueError(f"hier128_wrist_pool expected [3*{q}, d], [B, 3*{q}, d], or [B, 2*{q}, d], got {tuple(feats.shape)}")
+
+
 def merged_image_positions(tokens_mode: str, num_cameras: int = 2, grid: int = 16) -> list[int]:
-    """Original patch RoPE positions for pooled image tokens (`pool2` or `asym192`)."""
+    """Original patch RoPE positions for pooled image tokens (`pool2`, `asym192`, or `hier128`)."""
     if grid % 2:
         raise ValueError(f"merged_image_positions requires an even grid, got grid={grid}")
     per = grid * grid
     if tokens_mode == "pool2":
+        return [c * per + y * grid + x for c in range(num_cameras) for y in range(0, grid, 2) for x in range(0, grid, 2)]
+    if tokens_mode == "hier128":
+        if num_cameras != 2:
+            raise ValueError(f"hier128 requires 2 cameras, got num_cameras={num_cameras}")
         return [c * per + y * grid + x for c in range(num_cameras) for y in range(0, grid, 2) for x in range(0, grid, 2)]
     if tokens_mode == "asym192":
         if num_cameras != 2:
@@ -150,6 +183,10 @@ def merged_key_bias_tiers(
         raise ValueError(f"merged_key_bias_tiers requires an even grid, got grid={grid}")
     q = (grid // 2) * (grid // 2)
     if tokens_mode == "pool2":
+        return (num_cameras * q, PROP_BIAS), (0, 0.0)
+    if tokens_mode == "hier128":
+        if num_cameras != 2:
+            raise ValueError(f"hier128 requires 2 cameras, got num_cameras={num_cameras}")
         return (num_cameras * q, PROP_BIAS), (0, 0.0)
     if tokens_mode == "asym192":
         if num_cameras != 2:

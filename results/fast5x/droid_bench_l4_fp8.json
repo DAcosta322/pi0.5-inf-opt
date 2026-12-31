@@ -1,0 +1,91 @@
+{
+  "device": {
+    "name": "NVIDIA L4",
+    "cc": [
+      8,
+      9
+    ],
+    "sms": 58,
+    "vram_mb": 22614.2
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/droid_fast5x",
+    "action_horizon": 15,
+    "action_dim": 8,
+    "lossy": "tokens=asym192,weights=q1v_p3_droid_fast5x,kernels=triton,depth=skip:2,head=droid_fast5x_h_fp8,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "a3c392cd4543",
+    "arch_profile": {
+      "name": "sm89_l4",
+      "cc": [
+        8,
+        9
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": false,
+      "supports_pdl": false,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 0,
+      "preferred_4bit": "w4a8",
+      "fp8_provider": "triton",
+      "tuned_file": "/root/pi0.5/results/profiles/sm89_l4.json",
+      "legacy_step_file": null,
+      "legacy_vit_file": null
+    },
+    "weight_mb": 1424.9,
+    "quant_summary": {
+      "weights": "q1v_p3_droid_fast5x",
+      "formats": {
+        "fp8_channel": 70,
+        "int4_g128": 28
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 68.42,
+  "peak_allocated_mb": 1609.8,
+  "cpu_util_pct_back_to_back": 17.0,
+  "stages_ms": {
+    "vision_embed": 2.208,
+    "prefix": 2.01,
+    "denoise": 0.932,
+    "total": 5.366
+  },
+  "wall_ms": {
+    "n": 250,
+    "mean": 5.879,
+    "p50": 5.856,
+    "p90": 6.032,
+    "p99": 6.548,
+    "p999": 6.8,
+    "max": 6.832
+  },
+  "gpu_ms": {
+    "n": 250,
+    "mean": 5.172,
+    "p50": 5.165,
+    "p90": 5.27,
+    "p99": 5.559,
+    "p999": 5.639,
+    "max": 5.653
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 120,
+    "mean": 5.83,
+    "p50": 5.748,
+    "p90": 5.955,
+    "p99": 8.66,
+    "p999": 11.527,
+    "max": 11.832
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 7.7,
+  "vllm_imported": false
+}

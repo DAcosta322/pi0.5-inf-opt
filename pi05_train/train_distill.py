@@ -60,7 +60,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from pi05_train.data import augment_images, augment_images_multicam, collate, eval_frames  # noqa: E402
+from pi05_train.data import (  # noqa: E402
+    augment_images,
+    augment_images_multicam,
+    augment_images_r1_perturb,
+    collate,
+    eval_frames,
+)
 from pi05_train.distill import (CacheSet, LoRA, TrainSet, export_checkpoint, ffn_importance, ffn_keep_indices,  # noqa: E402
                                 ffn_ls_down, ffn_stats, lora_targets, parse_keep, prune_ffn, student_config,
                                 student_weights)
@@ -68,6 +74,7 @@ from pi05_train.model import Pi05Torch, assemble, pack_prefix  # noqa: E402
 from pi05_vllm.lossy import LETTERBOX_ROWS, LossyConfig  # noqa: E402
 from pi05_vllm.sampler import get_schedule  # noqa: E402
 from pi05_vllm.token_select import asym192_pool, merged_image_positions, merged_key_bias_tiers  # noqa: E402
+from pi05_vllm.treewy import TreeWY64Rotator, is_folded_norm_key, prefold_checkpoint_for_treewy  # noqa: E402
 from pi05_train.train_tokens import cached_targets, weighted_mse  # noqa: E402
 
 FROZEN = ("prefix_lm.embed_tokens.weight",)  # student mode: never trained (the prompt's token embedding)
@@ -84,6 +91,39 @@ FAST3X_KEEP_VIT = "0,1,4,6,12,15,21,24,25,26"
 # paired with --ffn-keep 8192 --ffn-ls.
 FAST3X_ASYM_KEEP_TEXT = "0,1,3,5,8,14,15,16,17"
 FAST3X_ASYM_KEEP_VIT = "0,1,2,4,6,9,12,15,18,21,24,26"
+# 5x+ Phase-3 speed-frontier presets (exact subsets of FAST3X_ASYM for progressive warm-start from libero/droid_fast3x)
+# paired with --ffn-keep 6144 --ffn-ls:
+# - fast5x_asym (7L/11L) & fast5x_8l_asym (8L/11L): preserve tokens=asym192 merge=vit:3 (16x8 wrist detail)
+# - fast5x (7L/10L) & fast5x_8l (8L/10L): experimental two-stage tokens=hier128 merge=vit:2
+FAST5X_KEEP_TEXT = "0,1,5,14,15,16,17"
+FAST5X_8L_KEEP_TEXT = "0,1,3,5,14,15,16,17"
+FAST5X_KEEP_VIT = "0,1,2,4,6,9,12,15,21,26"
+FAST5X_ASYM_KEEP_VIT = "0,1,2,4,6,9,12,15,18,21,26"
+# Strict R1 2x+ DROID fast tracks:
+# - droid_r1_2x (primary): 18L Gemma/Expert at full FFN=16384 (zero Expert pruning, zero FFN pruning) with selective
+#   K/V-only middle/tail Gemma layers (`depth=kv:4.6.8.10.12.14.15.16`: 9 full + 9 KV-only) + 16L SigLIP (`asym192`,
+#   `merge=vit:4`, `prop=both`), warm-started from `checkpoints/a14_s2`.
+# - droid_r1_2x_14l (preflight backup): 14L Gemma/Expert (FFN=8192, `depth=skip:2`) + 15L SigLIP (`asym192`, `merge=vit:3`).
+DROID_R1_2X_KEEP_TEXT = "all"
+DROID_R1_2X_KEEP_VIT = "0,1,2,3,5,7,9,11,13,15,17,19,21,23,25,26"
+DROID_R1_2X_KV_ONLY = "4.6.8.10.12.14.15.16"
+DROID_R1_2X_14L_KEEP_TEXT = "0,1,2,3,5,7,9,11,12,13,14,15,16,17"
+DROID_R1_2X_14L_KEEP_VIT = "0,1,2,4,6,8,10,12,14,16,18,20,22,24,26"
+
+
+def _weighted_mse_dim(
+    pred: torch.Tensor,
+    target: torch.Tensor,
+    robot: int,
+    dim_w: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """weighted_mse with optional per-robot-dimension whitening weights `dim_w [robot]` (mean 1.0)."""
+    if dim_w is None:
+        return weighted_mse(pred, target, robot)
+    w_t = torch.full((pred.shape[-2],), 0.25, device=pred.device, dtype=torch.float32)
+    w_t[:8] = 1.0
+    sq = (pred[..., :robot].float() - target[..., :robot].float()).pow(2) * dim_w.to(pred.device, torch.float32)
+    return (sq.mean(-1) * w_t).sum(-1).mean() / w_t.sum()
 
 
 def merged_image_bias(tokens_mode: str, cams: int, device) -> torch.Tensor:
@@ -136,7 +176,7 @@ class Distilled:
     def __init__(self, args, teacher: Pi05Torch, calib_frames=None):
         self.args, self.teacher = args, teacher
         self.mode, self.cams = args.mode, 2
-        self.lora, self.masters = None, {}
+        self.lora, self.masters, self.rotator = None, {}, None
         # the levers the teacher was trained under: none for the original, its note's for a distilled checkpoint
         tnote = teacher.cfg.get("distilled") or {}
         self.t_lev = {"tokens": tnote.get("tokens", "all"), "merge_vit": tnote.get("merge_vit"),
@@ -149,8 +189,9 @@ class Distilled:
         self.vit_par = LossyConfig.parse(f"vitpar={args.vit_par}").vit_par
         if tnote.get("kv_only", "none") != "none":
             raise SystemExit(f"the teacher was trained with depth=kv:{tnote['kv_only']}: not supported as a teacher")
+        n_student_l = teacher.L if args.mode == "lora" else len(parse_keep(args.keep_text, teacher.L))
         self.kv_only = frozenset() if args.kv_only == "none" else \
-            LossyConfig.parse(f"depth=kv:{args.kv_only}").kv_only_layers(teacher.L)
+            LossyConfig.parse(f"depth=kv:{args.kv_only}").kv_only_layers(n_student_l)
         if tnote.get("patches", "all") != "all":
             raise SystemExit(f"the teacher was trained with patches={tnote['patches']}: not supported as a teacher")
         if args.mode == "lora":
@@ -166,9 +207,11 @@ class Distilled:
             if self.keep_text[-1] != teacher.L - 1:
                 raise SystemExit("--keep-text must keep the last layer (its K/V feed the expert's last layer)")
             init_m = None
+            init_note: dict = {}
             src_kt = list(self.keep_text)
             if args.init_weights:
                 init_m = Pi05Torch(args.init_weights, device=teacher.device, dtype=teacher.dtype)
+                init_note = dict(init_m.cfg.get("distilled") or {})
                 if init_m.L == len(self.keep_text) and init_m.VL == len(self.keep_vit):
                     sw = dict(init_m.w)
                     src_kt = list(range(init_m.L))
@@ -218,10 +261,14 @@ class Distilled:
                         i_tok = inote.get("tokens", "all")
                         i_mv = inote.get("merge_vit")
                         i_prop = inote.get("prop", "none")
+                        i_patches = inote.get("patches", args.patches)
 
                         def run(m, item):  # init_m's prefix under its own levers (skip=0 so all non-last MLPs fire)
                             imgs, ids, _ = collate([item])
-                            encode_student_prefix(m, imgs.to(m.device), ids, tokens=i_tok, merge_vit=i_mv, prop=i_prop, skip=0)
+                            encode_student_prefix(
+                                m, imgs.to(m.device), ids,
+                                tokens=i_tok, patches=i_patches, merge_vit=i_mv, prop=i_prop, skip=0,
+                            )
                     else:
                         def run(m, item):  # the teacher's prefix under the levers it was trained with
                             imgs, ids, _ = collate([item])
@@ -245,15 +292,61 @@ class Distilled:
                 del init_m
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
+            had_signs = None
+            use_treewy = bool(getattr(args, "treewy", False))
+            if use_treewy:
+                already_folded = bool((init_note if args.init_weights else tnote).get("treewy_folded"))
+                sw, had_signs = prefold_checkpoint_for_treewy(
+                    sw,
+                    already_folded=already_folded,
+                    fold_vit=not args.freeze_vision,
+                    hadamard_prefix=not args.freeze_vision,
+                    hadamard_seed=int(getattr(args, "seed", 0)),
+                    dtype=torch.float32,
+                )
+                note["treewy_folded"] = True
             self.cfg = student_config(teacher.cfg, self.keep_text, self.keep_vit, note)
             if args.ffn_keep:
                 self.cfg["text_config"]["intermediate_size"] = args.ffn_keep
             self.model = Pi05Torch(args.model, device=teacher.device, dtype=teacher.dtype, weights=sw, cfg=self.cfg)
             self.grad_vision = not args.freeze_vision
             skip_prefixes = ("vision_tower.", "multi_modal_projector.") if args.freeze_vision else ()
-            self.masters = {k: v.detach().float().clone().requires_grad_(True) for k, v in self.model.w.items()
-                            if k not in FROZEN and not k.startswith(skip_prefixes)}
+            self.masters = {
+                k: v.detach().float().clone().requires_grad_(True)
+                for k, v in self.model.w.items()
+                if k not in FROZEN
+                and not k.startswith(skip_prefixes)
+                and not (use_treewy and is_folded_norm_key(k))
+            }
             self._frozen_clean = {k: v.detach().clone() for k, v in self.model.w.items() if k not in self.masters}
+            if use_treewy:
+                import types
+
+                tc = self.cfg["text_config"]
+                vc = self.cfg["vision_config"]
+                self.rotator = TreeWY64Rotator(
+                    self.model.L,
+                    self.model.VL,
+                    d_prefix=int(tc["hidden_size"]),
+                    d_vit=int(vc["hidden_size"]),
+                    head_dim=int(tc["head_dim"]),
+                    num_heads=int(tc["num_attention_heads"]),
+                    ffn_width=int(tc["intermediate_size"]),
+                    rotate_prefix=not args.freeze_vision,
+                    rotate_vit=not args.freeze_vision,
+                    rotate_vo=True,
+                    scale_mlp=True,
+                    hadamard_signs_pre=had_signs,
+                    seed=int(getattr(args, "seed", 0)),
+                    device=teacher.device,
+                )
+                if self.rotator.v_pre is not None:
+                    rot = self.rotator
+
+                    def _rot_text(m_self, ids: torch.Tensor) -> torch.Tensor:
+                        return rot.rotate_text_embeddings(Pi05Torch.text(m_self, ids))
+
+                    self.model.text = types.MethodType(_rot_text, self.model)
             self.qat_w: list[tuple[list[str], str]] = []
             self._qat_keys: set[str] = set()
             if args.qat_recipe:
@@ -316,33 +409,63 @@ class Distilled:
             self.model.lin = types.MethodType(qat_lin, self.model)
 
     def parameters(self) -> list[torch.Tensor]:
-        return self.lora.parameters() if self.lora is not None else list(self.masters.values())
+        if self.lora is not None:
+            return self.lora.parameters()
+        ps = list(self.masters.values())
+        if self.rotator is not None:
+            ps += list(self.rotator.parameters())
+        return ps
+
+    def optimizer_groups(self, lr: float, weight_decay: float, treewy_lr: float) -> list[dict]:
+        if self.lora is not None or self.rotator is None:
+            return [{"params": self.parameters(), "lr": lr, "weight_decay": weight_decay}]
+        return [
+            {"params": list(self.masters.values()), "lr": lr, "weight_decay": weight_decay},
+            {"params": list(self.rotator.parameters()), "lr": treewy_lr, "weight_decay": 0.0},
+        ]
 
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters())
 
     def refresh(self) -> None:
-        """Student: compute copies of the fp32 masters (differentiable casts + optional STE QAT fake-quant)."""
+        """Student: compute copies of the fp32 masters (differentiable TreeWY64 + casts + optional STE QAT fake-quant)."""
         if self.masters:
             dt = self.model.dtype
+            if self.rotator is not None:
+                skip_frozen = ("vision_tower.", "multi_modal_projector.") if self.args.freeze_vision else ()
+                raw_w = {
+                    **{
+                        k: v.detach().float()
+                        for k, v in self._frozen_clean.items()
+                        if k != "prefix_lm.embed_tokens.weight" and not k.startswith(skip_frozen)
+                    },
+                    **self.masters,
+                }
+                eff = self.rotator.apply_to_weights(raw_w, include_embed_tokens=False)
+                active_keys = list(eff.keys())
+            else:
+                eff = self.masters
+                active_keys = list(self.masters.keys())
+
             if not getattr(self, "qat_w", None):
-                self.model.w.update({k: m.to(dt) for k, m in self.masters.items()})
+                for k in active_keys:
+                    self.model.w[k] = eff[k].to(dt)
             else:
                 from pi05_vllm.quant_formats import fake_quant
 
-                for k, m in self.masters.items():
+                for k in active_keys:
                     if k not in self._qat_keys:
-                        self.model.w[k] = m.to(dt)
+                        self.model.w[k] = eff[k].to(dt)
                 for keys, fmt in self.qat_w:
                     if len(keys) == 1:
                         k = keys[0]
-                        m = self.masters[k]
+                        m = eff[k]
                         mb = m.to(dt)
                         with torch.no_grad():
                             q = fake_quant(m, fmt).to(dt)
                         self.model.w[k] = mb + (q - mb).detach()
                     else:
-                        ms = [self.masters[k] for k in keys]
+                        ms = [eff[k] for k in keys]
                         cat = torch.cat(ms, dim=0)
                         with torch.no_grad():
                             qcat = fake_quant(cat, fmt).to(dt)
@@ -374,12 +497,12 @@ class Distilled:
         ctx = contextlib.nullcontext() if (self.grad_vision and torch.is_grad_enabled()) else torch.no_grad()
         with ctx:
             patches = letterbox_patches(imgs.device) if self.args.patches == "letterbox" else None
-            pool_mode = "asym192" if self.args.tokens == "asym192" else "pool2"
+            pool_mode = self.args.tokens if self.args.tokens in ("asym192", "hier128") else "pool2"
             tok = self.model.vision(
                 imgs.flatten(0, 1), patches=patches, checkpoint=self.grad_vision,
                 pool_at=self.args.merge_vit, pool_mode=pool_mode, drop=self.vit_drop, par=self.vit_par,
             )
-        if self.args.merge_vit is not None and pool_mode == "asym192":
+        if self.args.merge_vit is not None and pool_mode in ("asym192", "hier128"):
             return tok
         return tok.view(b, self.cams * tok.shape[1], -1)
 
@@ -416,9 +539,9 @@ class Distilled:
         bias under the teacher's levers)."""
         lev, b, full = self.t_lev, imgs.shape[0], None
         if lev["merge_vit"] is not None:
-            t_mode = "asym192" if lev["tokens"] == "asym192" else "pool2"
+            t_mode = lev["tokens"] if lev["tokens"] in ("asym192", "hier128") else "pool2"
             tok_t = t.vision(imgs.flatten(0, 1), pool_at=lev["merge_vit"], pool_mode=t_mode)
-            rows = tok_t if t_mode == "asym192" else tok_t.view(b, self.cams * tok_t.shape[1], -1)
+            rows = tok_t if t_mode in ("asym192", "hier128") else tok_t.view(b, self.cams * tok_t.shape[1], -1)
             ipos = torch.tensor(merged_image_positions(t_mode, self.cams), device=t.device, dtype=torch.float32)
         else:
             full = t.vision(imgs.flatten(0, 1)).view(b, self.cams * 256, -1)
@@ -432,8 +555,8 @@ class Distilled:
         ib = merged_image_bias(lev["tokens"], self.cams, t.device) if lev["prop"] != "none" else None
         h, pos, valid, bias, pos0 = assemble(t, rows, ipos, ib, ids, self.cams)
         kv = t.prefix(h, pos, valid, bias=bias if lev["prop"] in ("prefix", "both") else None)
-        t_layout = lev["tokens"] if (lev["merge_vit"] is not None or lev["tokens"] in ("pool2", "asym192")) else "all"
-        s_layout = self.args.tokens if (self.args.merge_vit is not None or self.args.tokens in ("pool2", "asym192")) else "all"
+        t_layout = lev["tokens"] if (lev["merge_vit"] is not None or lev["tokens"] in ("pool2", "asym192", "hier128")) else "all"
+        s_layout = self.args.tokens if (self.args.merge_vit is not None or self.args.tokens in ("pool2", "asym192", "hier128")) else "all"
         if self.args.merge_vit is not None:
             if t_layout == s_layout:
                 tok_ref = rows
@@ -455,8 +578,11 @@ class Distilled:
     def state(self) -> dict:
         if self.lora is not None:
             return {"mode": "lora", "lora": self.lora.state_dict()}
-        return {"mode": "student", "keep_text": self.keep_text, "keep_vit": self.keep_vit, "config": self.cfg,
-                "weights": {k: m.detach().to("cpu", torch.bfloat16) for k, m in self.masters.items()}}
+        st = {"mode": "student", "keep_text": self.keep_text, "keep_vit": self.keep_vit, "config": self.cfg,
+              "weights": {k: m.detach().to("cpu", torch.bfloat16) for k, m in self.masters.items()}}
+        if self.rotator is not None:
+            st["rotator"] = {k: v.detach().cpu() for k, v in self.rotator.state_dict().items()}
+        return st
 
     @torch.no_grad()
     def export(self, out_dir: str, note: dict) -> None:
@@ -464,6 +590,9 @@ class Distilled:
             fq = getattr(self.teacher, "_fq", None)  # --weights: merge into the reference weights, not the deployed
             w = fq["ref"] if fq is not None else self.teacher.w
             export_checkpoint(self.args.model, self.lora.merged(w), self.teacher.cfg, out_dir, note)
+        elif self.rotator is not None:
+            clean = self.rotator.export_weights(self.masters, self._frozen_clean, dtype=self.model.dtype)
+            export_checkpoint(self.args.model, clean, self.cfg, out_dir, note)
         else:
             if getattr(self, "qat_w", None):
                 # Export clean bf16 masters (and clean frozen vision weights) so calibrate_quant quantizes them cleanly.
@@ -666,9 +795,9 @@ def main() -> None:
                    help="share of frames augmented as openpi trains pi0.5 (exterior camera: 95%% crop, resize, "
                         "rotation within 5 degrees; every camera: brightness, contrast, saturation); needs "
                         "--targets online")
-    p.add_argument("--augment-mode", default="openpi", choices=("openpi", "multi_cam"),
+    p.add_argument("--augment-mode", default="openpi", choices=("openpi", "multi_cam", "r1_perturb"),
                    help="openpi: exterior 95%% crop + ColorJitter; multi_cam: independent per-camera content-box "
-                        "crop U(0.84, 1.00) + focus blur + photometric/sensor jitter (preserves letterbox bars)")
+                        "crop + blur + jitter; r1_perturb: perturb.py-aligned 6-kind R1 perturbations")
     p.add_argument("--on-policy", type=float, default=0.0,
                    help="--targets online: share of each frame's samples whose points follow the trained model's "
                         "own euler10 trajectory (no gradient through it); the targets stay the teacher's velocity")
@@ -677,10 +806,14 @@ def main() -> None:
                         "starts from --samples of them, and the energy term compares with the teacher's samples "
                         "from all of them")
     p.add_argument("--dev", default=str(ROOT / "data/droid101_dev.npz"))
-    p.add_argument("--tokens", default="all", choices=("all", "pool2", "asym192"))
-    p.add_argument("--arch-preset", default="none", choices=("none", "fast2x", "fast3x", "fast3x_asym"),
-                   help="named student layer-pruning preset (fast2x: 10L/14L; fast3x: 8L/10L + ffn_keep=8192; "
-                        "fast3x_asym: 9L/12L + ffn_keep=8192 keeping 3 pre-merge SigLIP layers for asym192)")
+    p.add_argument("--tokens", default="all", choices=("all", "pool2", "asym192", "hier128"))
+    p.add_argument("--arch-preset", default="none",
+                   choices=("none", "fast2x", "fast3x", "fast3x_asym", "fast5x", "fast5x_8l",
+                            "fast5x_asym", "fast5x_8l_asym", "droid_r1_2x", "droid_r1_2x_14l"),
+                   help="named student layer-pruning preset (fast2x: 10L/14L; fast3x: 8L/10L FFN=8192; "
+                        "fast3x_asym: 9L/12L FFN=8192; fast5x: 7L/10L FFN=6144; fast5x_8l: 8L/10L FFN=6144; "
+                        "fast5x_asym: 7L/11L FFN=6144 asym192; fast5x_8l_asym: 8L/11L FFN=6144 asym192; "
+                        "droid_r1_2x: 18L/16L full-FFN=16384 kv:4.6.8.10.12.14.15.16; droid_r1_2x_14l: 14L/15L FFN=8192)")
     p.add_argument("--vit-drop", default="none",
                    help="vitdrop=A:B under training: SigLIP layers A..B-1 do not run (pi05_vllm/lossy.py; with "
                         "--patches all and no --merge-vit)")
@@ -750,6 +883,12 @@ def main() -> None:
                    help="--mode student: exact STE weight + activation fake-quantization for a quant_apply.RECIPES recipe (e.g. q4a8_f, q4nv)")
     p.add_argument("--freeze-vision", action="store_true",
                    help="--mode student: freeze SigLIP + projector (statically quantized if --qat-recipe) and train Gemma + Expert only")
+    p.add_argument("--treewy", action="store_true",
+                   help="--mode student: fold norms + Hadamard + learnable TreeWY64 orthogonal rotations during QAT (folded offline at export)")
+    p.add_argument("--treewy-lr", type=float, default=1e-3,
+                   help="learning rate for TreeWY64 rotation & GeGLU scaling parameters (default 1e-3)")
+    p.add_argument("--whiten-cache", action="store_true",
+                   help="weight robot action dims by normalized 1/sigma_d^2 seed-std units (aligned with R1 dist_gate.py)")
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--samples", type=int, default=4)
     p.add_argument("--points", type=int, default=3)
@@ -796,6 +935,62 @@ def main() -> None:
             args.keep_vit = FAST3X_ASYM_KEEP_VIT
         if args.ffn_keep == 0:
             args.ffn_keep = 8192
+    elif args.arch_preset == "fast5x":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset fast5x requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = FAST5X_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = FAST5X_KEEP_VIT
+        if args.ffn_keep == 0:
+            args.ffn_keep = 6144
+    elif args.arch_preset == "fast5x_8l":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset fast5x_8l requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = FAST5X_8L_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = FAST5X_KEEP_VIT
+        if args.ffn_keep == 0:
+            args.ffn_keep = 6144
+    elif args.arch_preset == "fast5x_asym":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset fast5x_asym requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = FAST5X_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = FAST5X_ASYM_KEEP_VIT
+        if args.ffn_keep == 0:
+            args.ffn_keep = 6144
+    elif args.arch_preset == "fast5x_8l_asym":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset fast5x_8l_asym requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = FAST5X_8L_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = FAST5X_ASYM_KEEP_VIT
+        if args.ffn_keep == 0:
+            args.ffn_keep = 6144
+    elif args.arch_preset == "droid_r1_2x":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset droid_r1_2x requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = DROID_R1_2X_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = DROID_R1_2X_KEEP_VIT
+        if args.kv_only == "none" and args.skip == 0:
+            args.kv_only = DROID_R1_2X_KV_ONLY
+    elif args.arch_preset == "droid_r1_2x_14l":
+        if args.mode != "student":
+            raise SystemExit("--arch-preset droid_r1_2x_14l requires --mode student")
+        if args.keep_text is None:
+            args.keep_text = DROID_R1_2X_14L_KEEP_TEXT
+        if args.keep_vit is None:
+            args.keep_vit = DROID_R1_2X_14L_KEEP_VIT
+        if args.ffn_keep == 0:
+            args.ffn_keep = 8192
+    if args.treewy and args.mode != "student":
+        raise SystemExit("--treewy requires --mode student")
     if args.keep_text is None:
         args.keep_text = "every:2"
     if args.keep_vit is None:
@@ -807,8 +1002,8 @@ def main() -> None:
     if args.kv_only != "none":
         from pi05_vllm.lossy import LossyConfig
 
-        if args.skip or args.mode != "lora":
-            raise SystemExit("--kv-only needs --mode lora and replaces --skip (skip:1 is --kv-only 16)")
+        if args.skip:
+            raise SystemExit("--kv-only replaces --skip (skip:1 is --kv-only 16)")
         try:
             LossyConfig.parse(f"depth=kv:{args.kv_only}")
         except ValueError as e:
@@ -819,10 +1014,12 @@ def main() -> None:
         raise SystemExit("--meanflow-weight needs --objective velocity and --targets cache")
     if args.energy_weight > 0 and args.objective != "endpoint" and args.meanflow_weight <= 0:
         raise SystemExit("--energy-weight needs --objective endpoint or --meanflow-weight > 0")
-    if args.prop != "none" and args.tokens not in ("pool2", "asym192"):
-        raise SystemExit("--prop needs --tokens pool2 or asym192 (it biases the pooled image tokens)")
-    if args.merge_vit is not None and args.tokens not in ("pool2", "asym192"):
-        raise SystemExit("--merge-vit needs --tokens pool2 or asym192")
+    if args.prop != "none" and args.tokens not in ("pool2", "asym192", "hier128"):
+        raise SystemExit("--prop needs --tokens pool2, asym192, or hier128 (it biases the pooled image tokens)")
+    if args.merge_vit is not None and args.tokens not in ("pool2", "asym192", "hier128"):
+        raise SystemExit("--merge-vit needs --tokens pool2, asym192, or hier128")
+    if args.tokens == "hier128" and args.merge_vit is None:
+        raise SystemExit("--tokens hier128 requires --merge-vit K (two-stage ViT merging)")
     if args.vit_drop != "none" or args.vit_par != "none":
         try:  # the levers' own checks (range, patches=all, no merge, not both)
             LossyConfig.parse(f"vitdrop={args.vit_drop},vitpar={args.vit_par}"
@@ -916,6 +1113,8 @@ def main() -> None:
         with torch.no_grad():
             for k, m in d.masters.items():
                 m.copy_(st["weights"][k].to(m.device, m.dtype))
+            if d.rotator is not None and "rotator" in st:
+                d.rotator.load_state_dict({k: v.to(teacher.device) for k, v in st["rotator"].items()})
         start_step, train_s0, saved_avg = int(st.get("step", 0)), float(st.get("train_s", 0.0)), st.get("ema")
         del st
     feat = args.mode == "student" and (args.kv_weight > 0 or args.tok_weight > 0)
@@ -929,7 +1128,7 @@ def main() -> None:
     ema = WeightAverage(params, args.ema) if args.ema > 0 else None
     if ema is not None and saved_avg is not None:
         ema.load_state_dict(saved_avg)
-    opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=args.weight_decay, betas=(0.9, 0.95))
+    opt = torch.optim.AdamW(d.optimizer_groups(args.lr, args.weight_decay, args.treewy_lr), betas=(0.9, 0.95))
     clock = {"start": None}
 
     def lr_factor(s: int) -> float:
@@ -972,6 +1171,22 @@ def main() -> None:
         ref["model"] = None
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+    sigma_w: torch.Tensor | None = None
+    dim_w: torch.Tensor | None = None
+    if args.whiten_cache:
+        with torch.no_grad():
+            if cache is not None:
+                u_ns = cache.usable_indices()
+                n_est = min(512, len(u_ns))
+                sample_ns = [u_ns[int(i)] for i in torch.linspace(0, len(u_ns) - 1, n_est).round().long()]
+                fin_est = cache.final(sample_ns)[:, :, :8, :robot].float()
+            else:
+                fin_est = torch.cat([v[:, :, :8, :robot].float().cpu() for v in memo.values()], dim=0)
+            sigma_w = fin_est.var(dim=1).mean(dim=(0, 1)).sqrt().clamp(min=1e-3).to(teacher.device)
+            dim_w = 1.0 / sigma_w.pow(2)
+            dim_w = dim_w / dim_w.mean()
+            emit({"event": "whiten", "sigma": [round(float(x), 5) for x in sigma_w.cpu()],
+                  "dim_w": [round(float(x), 3) for x in dim_w.cpu()]})
     step, t_start, seen, stop = start_step, time.time() - train_s0, 0, args.export_only
     clock["start"], t_run = t_start, time.time()
     zero = torch.zeros((), device=teacher.device)
@@ -981,6 +1196,8 @@ def main() -> None:
             if args.augment > 0:  # the student and the teacher see the same augmented frames
                 if args.augment_mode == "multi_cam":
                     imgs = augment_images_multicam(imgs, args.augment)
+                elif args.augment_mode == "r1_perturb":
+                    imgs = augment_images_r1_perturb(imgs, args.augment)
                 else:
                     imgs = augment_images(imgs, args.augment)
             b = len(ids)
@@ -1001,7 +1218,7 @@ def main() -> None:
                         ),
                     )
                     v_s = d.model.velocity(kv, valid, pos0, x_sel, t_sel, bias=d.exp_bias)
-                    loss_v = weighted_mse(v_s, v_t, robot)
+                    loss_v = _weighted_mse_dim(v_s, v_t, robot, dim_w)
                 elif args.meanflow_weight > 0:
                     pts, vel, fin = cache.trajectory([m["n"] for m in metas])
                     pick = torch.randperm(cache.samples)[: args.samples]
@@ -1020,18 +1237,21 @@ def main() -> None:
                         bias=d.exp_bias,
                     )
                     v_s, v_mf = v_all[:, :n_traj], v_all[:, n_traj:]
-                    loss_v = weighted_mse(v_s, v_t, robot)
+                    loss_v = _weighted_mse_dim(v_s, v_t, robot, dim_w)
                     x0_hat = eps.float() - v_mf.float()
-                    loss_mf = weighted_mse(x0_hat, x0_t, robot)
+                    loss_mf = _weighted_mse_dim(x0_hat, x0_t, robot, dim_w)
                     if args.energy_weight > 0:
                         y = fin.to(teacher.device, non_blocking=True)
-                        loss_e = energy_distance(x0_hat[:, :, :8, :robot], y[:, :, :8, :robot].float(),
-                                                 pair=pick).mean()
+                        ex_s = x0_hat[:, :, :8, :robot]
+                        ex_y = y[:, :, :8, :robot].float()
+                        if sigma_w is not None:
+                            ex_s, ex_y = ex_s / sigma_w, ex_y / sigma_w
+                        loss_e = energy_distance(ex_s, ex_y, pair=pick).mean()
                 else:
                     x_sel, t_sel, v_t = cached_targets(cache, [m["n"] for m in metas], args.samples, args.points,
                                                        teacher.device)
                     v_s = d.model.velocity(kv, valid, pos0, x_sel, t_sel, bias=d.exp_bias)
-                    loss_v = weighted_mse(v_s, v_t, robot)
+                    loss_v = _weighted_mse_dim(v_s, v_t, robot, dim_w)
             else:  # endpoint: K Euler passes from the teacher's noises onto its 10-step samples from them
                 if args.targets == "online":  # fresh noises; the energy term sees all --teacher-samples of them
                     x, fin = online_endpoints(d, tf, b, args.teacher_samples)
@@ -1045,11 +1265,14 @@ def main() -> None:
                 for tk, hk in zip(flow.times, flow.steps):
                     x = x + hk * d.model.velocity(kv, valid, pos0, x, torch.full(x.shape[:2], tk, device=x.device),
                                                   bias=d.exp_bias)
-                loss_v = weighted_mse(x, x0_t, robot)
+                loss_v = _weighted_mse_dim(x, x0_t, robot, dim_w)
                 if args.energy_weight > 0:  # against all of the frame's cached teacher samples
                     y = fin.to(teacher.device, non_blocking=True)
-                    loss_e = energy_distance(x[:, :, :8, :robot].float(), y[:, :, :8, :robot].float(),
-                                             pair=pick).mean()
+                    ex_s = x[:, :, :8, :robot].float()
+                    ex_y = y[:, :, :8, :robot].float()
+                    if sigma_w is not None:
+                        ex_s, ex_y = ex_s / sigma_w, ex_y / sigma_w
+                    loss_e = energy_distance(ex_s, ex_y, pair=pick).mean()
             loss_kv, loss_tok = zero, zero
             if feat:
                 kv_t, valid_t, ni_t, same_rows, tok_ref = tf[:5]
@@ -1057,15 +1280,17 @@ def main() -> None:
                     ni_s = valid.shape[1] - (valid_t.shape[1] - ni_t)  # the student's image rows
                     terms = []
                     for j, m in enumerate(d.keep_text):
+                        kv_t_v = d.rotator.rotate_v_vec(j, kv_t[m][1]) if d.rotator is not None else kv_t[m][1]
                         if same_rows:  # both pooled or both not: every row
-                            terms += [nmse(kv[j][0], kv_t[m][0], valid_t), nmse(kv[j][1], kv_t[m][1], valid_t)]
+                            terms += [nmse(kv[j][0], kv_t[m][0], valid_t), nmse(kv[j][1], kv_t_v, valid_t)]
                         else:  # the prompt rows only (the image rows differ)
                             vt = valid_t[:, ni_t:]
                             terms += [nmse(kv[j][0][:, ni_s:], kv_t[m][0][:, ni_t:], vt),
-                                      nmse(kv[j][1][:, ni_s:], kv_t[m][1][:, ni_t:], vt)]
+                                      nmse(kv[j][1][:, ni_s:], kv_t_v[:, ni_t:], vt)]
                     loss_kv = torch.stack(terms).mean()
-                if args.tok_weight > 0:  # merged: against the teacher's 2x2 means (the same 128 cells)
-                    loss_tok = nmse(tok, tok_ref, torch.ones(tok.shape[:2], dtype=torch.bool, device=tok.device))
+                if args.tok_weight > 0:  # merged: against the teacher's 2x2 means (in the student's rotated basis)
+                    t_ref = d.rotator.rotate_prefix_vec(tok_ref) if d.rotator is not None else tok_ref
+                    loss_tok = nmse(tok, t_ref, torch.ones(tok.shape[:2], dtype=torch.bool, device=tok.device))
             loss = (loss_v + args.meanflow_weight * loss_mf + args.kv_weight * loss_kv
                     + args.tok_weight * loss_tok + args.energy_weight * loss_e)
             opt.zero_grad(set_to_none=True)

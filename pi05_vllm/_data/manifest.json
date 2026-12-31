@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-20",
+  "generated_at": "2026-12-30",
   "runtime": "pi05_edge (standalone zero-vLLM, CUDA graphs, blocking-event sync)",
   "presets": {
     "a17": {
@@ -17,10 +17,32 @@
         "droid_r1_test9_h15_diag": "clean shift +0.036, e_mean 0.0137, ooc +1.30; perturbed shift +0.035, e_mean 0.0105, ooc +0.26"
       },
       "latency_ms": {
-        "rtx_pro_6000": {"gpu_p50": 8.19, "wall_p50": 8.51, "ws_rtt_p50": 9.71, "gpu_busy_15hz_pct": 12.3, "contention_40pct_p50": 10.95, "contention_40pct_missed": 0},
-        "l40s": {"gpu_p50": 14.04, "paced_p50": 14.02, "gpu_busy_15hz_pct": 21.1, "contention_40pct_p50": 18.30, "contention_40pct_missed": 0},
-        "l4_thor_proxy": {"gpu_p50": 43.19, "paced_p50": 36.04, "paced_overruns": 0, "contention_20pct_p50": 49.45, "contention_20pct_missed": 0},
-        "jetson_thor_est": [27.6, 37.6]
+        "rtx_pro_6000": {
+          "gpu_p50": 8.19,
+          "wall_p50": 8.51,
+          "ws_rtt_p50": 9.71,
+          "gpu_busy_15hz_pct": 12.3,
+          "contention_40pct_p50": 10.95,
+          "contention_40pct_missed": 0
+        },
+        "l40s": {
+          "gpu_p50": 14.04,
+          "paced_p50": 14.02,
+          "gpu_busy_15hz_pct": 21.1,
+          "contention_40pct_p50": 18.3,
+          "contention_40pct_missed": 0
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 43.19,
+          "paced_p50": 36.04,
+          "paced_overruns": 0,
+          "contention_20pct_p50": 49.45,
+          "contention_20pct_missed": 0
+        },
+        "jetson_thor_est": [
+          27.6,
+          37.6
+        ]
       },
       "sha256": {
         "checkpoints/a14_s2/config.json": "e47469eb1fb1b267cc69142d7f3a000cf5cd02d727bb3b57383deb1512204062",
@@ -53,10 +75,34 @@
         "droid_r1_test9_h8": "clean PASS (shift +0.042, e_mean 0.0194, ooc +2.19); perturbed 6/7 PASS (shift +0.037, e_mean 0.0156, ooc +0.92; switch 1.019 vs 1.000)"
       },
       "latency_ms": {
-        "rtx_pro_6000": {"gpu_p50": 8.64, "wall_p50": 8.93, "ws_rtt_p50": 10.36, "gpu_busy_15hz_pct": 13.0, "contention_40pct_p50": 11.43, "contention_40pct_missed": 0},
-        "l40s": {"gpu_p50": 14.67, "paced_p50": 14.21, "ws_rtt_p50": 15.27, "gpu_busy_15hz_pct": 22.0, "contention_40pct_p50": 17.74, "contention_40pct_missed": 0},
-        "l4_thor_proxy": {"gpu_p50": 45.33, "paced_p50": 37.90, "ws_rtt_p50": 40.07, "paced_overruns": 0, "contention_20pct_p50": 49.55, "contention_20pct_missed": 0},
-        "jetson_thor_est": [24.7, 31.8]
+        "rtx_pro_6000": {
+          "gpu_p50": 8.64,
+          "wall_p50": 8.93,
+          "ws_rtt_p50": 10.36,
+          "gpu_busy_15hz_pct": 13.0,
+          "contention_40pct_p50": 11.43,
+          "contention_40pct_missed": 0
+        },
+        "l40s": {
+          "gpu_p50": 14.67,
+          "paced_p50": 14.21,
+          "ws_rtt_p50": 15.27,
+          "gpu_busy_15hz_pct": 22.0,
+          "contention_40pct_p50": 17.74,
+          "contention_40pct_missed": 0
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 45.33,
+          "paced_p50": 37.9,
+          "ws_rtt_p50": 40.07,
+          "paced_overruns": 0,
+          "contention_20pct_p50": 49.55,
+          "contention_20pct_missed": 0
+        },
+        "jetson_thor_est": [
+          24.7,
+          31.8
+        ]
       },
       "sha256": {
         "checkpoints/j3_w4a8h/config.json": "b4b204db77a2186d92de8da2f50cad18ea4b40f0770233703b16f02f8c2ac092",
@@ -75,8 +121,17 @@
         "droid_r1_test9_h8": "FAIL (clean shift +0.068, e_mean 0.0271, ooc +3.14; perturbed shift +0.054, e_mean 0.0212, ooc +1.71)"
       },
       "latency_ms": {
-        "rtx_pro_6000": {"gpu_p50": 7.63, "wall_p50": 7.96, "gpu_busy_15hz_pct": 11.4, "contention_40pct_p50": 10.44, "contention_40pct_missed": 0},
-        "jetson_thor_est": [28.3, 28.3]
+        "rtx_pro_6000": {
+          "gpu_p50": 7.63,
+          "wall_p50": 7.96,
+          "gpu_busy_15hz_pct": 11.4,
+          "contention_40pct_p50": 10.44,
+          "contention_40pct_missed": 0
+        },
+        "jetson_thor_est": [
+          28.3,
+          28.3
+        ]
       },
       "sha256": {
         "checkpoints/j3_nvfp4h/config.json": "7ceb9c420722873326d1a00ac5bb6af6aa254368940ef08d6e738d8486132dc5",
@@ -92,8 +147,13 @@
       "description": "Best-effort Jetson AGX Orin SM87 W4A16 fallback (no FP8; 68.8 ms on L4, calibrated ~185 ms / ~5.4 Hz on Orin SM87 due to 42.5 TFLOPS FP16 floor)",
       "vllm_imported": false,
       "latency_ms": {
-        "l4_proxy": {"paced_p50": 68.83},
-        "jetson_orin_est": [185.1, 185.1]
+        "l4_proxy": {
+          "paced_p50": 68.83
+        },
+        "jetson_orin_est": [
+          185.1,
+          185.1
+        ]
       },
       "sha256": {
         "checkpoints/a14_s2/config.json": "e47469eb1fb1b267cc69142d7f3a000cf5cd02d727bb3b57383deb1512204062",
@@ -116,6 +176,794 @@
         "checkpoints/libero_s2/config.json": "dab805d10a1f09e137a0ae86b46ef7c76d9eb335a90d9dccdd95af7d40805bb2",
         "results/quant/q4a8_f_libero_s2.json": "8fdfaf7df0bb78c889e9790db41014c32f918fd70a6003130770b35a53f3785a",
         "results/train/j1_libero_h_w4a8f/head.pt": "6231739b48305b1fbce41610a57a4f8c87b84b1ba87ed0f810497c897584a34a"
+      }
+    },
+    "libero-2x": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_v_libero_fast2x,kernels=triton,depth=skip:2,head=libero_fast2x_h,head_dtype=bf16",
+      "description": "2x+ fast LIBERO student (10L Gemma/Expert + 14L SigLIP, asym192 merge=vit:3, q4a8_v 0.96 GB; >=2.0x across L40S/L4/Thor)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_clean_1000": "PASS (92.10% vs 92.20% ref, -0.10 pts, lower_normal -1.75 pts > -2.0 pts)",
+        "libero_10_perturbed_480": "PASS (93.75% vs 91.67% ref, +2.08 pts, lower_normal -0.23 pts > -2.0 pts)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 4.28,
+          "wall_p50": 4.543,
+          "paced_p50": 4.968,
+          "gpu_busy_15hz_pct": 6.4
+        },
+        "l40s": {
+          "gpu_p50": 4.887,
+          "wall_p50": 5.194,
+          "paced_p50": 5.678,
+          "gpu_busy_15hz_pct": 7.3
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 12.621,
+          "wall_p50": 13.211,
+          "paced_p50": 11.24,
+          "gpu_busy_15hz_pct": 18.9
+        },
+        "jetson_thor_est": [
+          13.48,
+          16.12
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast2x/config.json": "bd94524b02c2884539090fb0953b9536a34f3cab9fc6ebce4496d21dea4f74c7",
+        "results/quant/q4a8_v_libero_fast2x.json": "f4bd75cc0f3654bd6dad878f1eb8acf9f0a8b4eb4db7ad3f2f84ef931b4ebbfd",
+        "results/train/libero_fast2x_h/head.pt": "8aed9cfccee4d4e0e24387d327c01e7e7f982545218ad2868a44df492af75970"
+      }
+    },
+    "libero-2x-rtx": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_libero_fast2x,kernels=best,depth=skip:2,head=libero_fast2x_h_fp8,head_dtype=bf16",
+      "description": "2x+ fast LIBERO student for RTX PRO 6000 (10L/14L asym192, native cuBLAS/Triton FP8 q1v; <=3.6 ms, >=2.25x over a17)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_paired_ni": "Same QAT checkpoint as certified libero-2x (native FP8 q1v)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 3.851,
+          "wall_p50": 4.085,
+          "paced_p50": 4.441,
+          "gpu_busy_15hz_pct": 5.8
+        }
+      },
+      "sha256": {
+        "checkpoints/libero_fast2x/config.json": "bd94524b02c2884539090fb0953b9536a34f3cab9fc6ebce4496d21dea4f74c7",
+        "results/quant/q1v_libero_fast2x.json": "a30d48494d405b489ebff519aa692d8235e38004fd1c2d2203a425f0ae5ff59f",
+        "results/train/libero_fast2x_h_fp8/head.pt": "d173b8ee8b2ecf1a825908fb60e56cf9e5e2a9f7668ddc3a18ae680947db06e7"
+      }
+    },
+    "libero-2x-orin": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q8i4e_libero_fast2x,kernels=triton,depth=skip:2,head=libero_fast2x_h_orin,head_dtype=bf16",
+      "description": "2x+ fast LIBERO student for Jetson AGX Orin SM87 (native W8A8 INT8 Tensor Cores + int4 expert; >=5.5x over jetson-orin)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_paired_ni": "Same QAT checkpoint as certified libero-2x (native W8A8 INT8 q8i4e + int4_g128 expert)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 4.268,
+          "wall_p50": 4.584,
+          "paced_p50": 5.084,
+          "gpu_busy_15hz_pct": 6.4
+        },
+        "l4_proxy": {
+          "gpu_p50": 12.761,
+          "wall_p50": 13.406,
+          "paced_p50": 11.933,
+          "gpu_busy_15hz_pct": 19.1
+        },
+        "jetson_orin_est": [
+          23.2,
+          23.2
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast2x/config.json": "bd94524b02c2884539090fb0953b9536a34f3cab9fc6ebce4496d21dea4f74c7",
+        "results/quant/q8i4e_libero_fast2x.json": "34e489268a3d46ab53ecbbe1ff3e481e66fb93e771d504067e817eb012a82262",
+        "results/train/libero_fast2x_h_orin/head.pt": "c14274b2a437b34481f949c0dc3c3a78f1496a7cdf1e9ac8e288369077ee7172"
+      }
+    },
+    "droid-2x": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_v_droid_fast2x,kernels=triton,depth=skip:2,head=droid_fast2x_h,head_dtype=bf16",
+      "description": "2x+ fast DROID student (10L Gemma/Expert + 14L SigLIP, asym192 merge=vit:3, q4a8_v 0.96 GB; >=2.0x across L40S/L4/Thor)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.283, e_mean 0.3843, spread 1.017]; perturbed [worst_shift +0.263, e_mean 0.2880, spread 0.932 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 4.096,
+          "wall_p50": 4.441,
+          "paced_p50": 4.499,
+          "gpu_busy_15hz_pct": 6.1
+        },
+        "l40s": {
+          "gpu_p50": 4.89,
+          "wall_p50": 5.217,
+          "paced_p50": 5.661,
+          "gpu_busy_15hz_pct": 7.3
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 13.736,
+          "wall_p50": 14.391,
+          "paced_p50": 11.811,
+          "gpu_busy_15hz_pct": 20.6
+        },
+        "jetson_thor_est": [
+          13.48,
+          16.12
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast2x/config.json": "017c0d5c46fcb432184688c6352ad7d74ad2b0ee9789d0e4cc61460fe47960fd",
+        "results/quant/q4a8_v_droid_fast2x.json": "81f5bb0f7a02281bfb0d4f48abbba9a7e7e700bdcd964aaa80e98ca4821b6982",
+        "results/train/droid_fast2x_h/head.pt": "4ba979f04c28837a85c6384e361a96002ed254346bd55ba8a747891a9a8cb91a"
+      }
+    },
+    "droid-2x-rtx": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_droid_fast2x,kernels=best,depth=skip:2,head=droid_fast2x_h_fp8,head_dtype=bf16",
+      "description": "2x+ fast DROID student for RTX PRO 6000 (10L/14L asym192, native FP8 q1v; >=2.25x over a17)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.280, e_mean 0.3824, spread 1.022]; perturbed [worst_shift +0.263, e_mean 0.2865, spread 0.938 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 3.777,
+          "wall_p50": 4.091,
+          "paced_p50": 4.186,
+          "gpu_busy_15hz_pct": 5.7
+        }
+      },
+      "sha256": {
+        "checkpoints/droid_fast2x/config.json": "017c0d5c46fcb432184688c6352ad7d74ad2b0ee9789d0e4cc61460fe47960fd",
+        "results/quant/q1v_droid_fast2x.json": "17cd70a019f951fe0538ffaddb065c18f1ae025b9c2a732747123703d5dd951e",
+        "results/train/droid_fast2x_h_fp8/head.pt": "7b09893ac159e7876dd268eb2a36f44b5dedf4e84b1b4ec9a4c183bb7b079b28"
+      }
+    },
+    "droid-2x-orin": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q8i4e_droid_fast2x,kernels=triton,depth=skip:2,head=droid_fast2x_h_orin,head_dtype=bf16",
+      "description": "2x+ fast DROID student for Jetson AGX Orin SM87 (native W8A8 INT8 Tensor Cores + int4 expert; >=5.5x over jetson-orin)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.290, e_mean 0.3858, spread 0.981 (PASS)]; perturbed [worst_shift +0.282, e_mean 0.2939, spread 0.880 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 3.912,
+          "wall_p50": 4.218,
+          "paced_p50": 4.223,
+          "gpu_busy_15hz_pct": 5.9
+        },
+        "jetson_orin_est": [
+          23.2,
+          23.2
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast2x/config.json": "017c0d5c46fcb432184688c6352ad7d74ad2b0ee9789d0e4cc61460fe47960fd",
+        "results/quant/q8i4e_droid_fast2x.json": "0219ed2213b2c790d6fa3ebfe772964f46affb9017eb44c945f7076381fe717f",
+        "results/train/droid_fast2x_h_orin/head.pt": "dafd198cfd2eeedceaf23f6b1ea29f260d1de79053cffa76f867729604a56e76"
+      }
+    },
+    "libero-3x": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast3x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_fp8,head_dtype=bf16",
+      "description": "Phase-2 3x+ fast LIBERO student (9L/12L FFN=8192 asym192, 1-pass MeanFlow, Triton FP8 q1v_p2; L40S 3.78 ms 3.71x, L4 7.08 ms 5.09x, Thor 7.1-8.7 ms 4.11x; passed 1,000 clean 93.40% & 480 pert 93.12% NI)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_clean_1000": "PASS (93.40% vs 92.20% ref, +1.20 pts, lower_normal -0.42 pts > -2.0 pts)",
+        "libero_10_perturbed_480": "PASS (93.12% vs 91.67% ref, +1.46 pts, lower_normal -1.13 pts > -2.0 pts)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.276,
+          "wall_p50": 2.713,
+          "paced_p50": 3.292,
+          "gpu_busy_15hz_pct": 3.4
+        },
+        "l40s": {
+          "gpu_p50": 2.776,
+          "wall_p50": 3.275,
+          "paced_p50": 3.779,
+          "gpu_busy_15hz_pct": 4.2
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 7.135,
+          "wall_p50": 7.731,
+          "paced_p50": 7.081,
+          "gpu_busy_15hz_pct": 10.7
+        },
+        "jetson_thor_est": [
+          7.13,
+          8.73
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast3x/config.json": "9c49aee6585048cf12b56d2b0aa9551e3a68064fbf4fa8251981abf282114a46",
+        "results/quant/q1v_p2_libero_fast3x.json": "071758e0767fe606eecf5c1ab19cbb0949cdd754f08b63572f86fccb2522559f",
+        "results/train/libero_fast3x_h_fp8/head.pt": "bb9d164b41c05a01e92b88d3600ed86f9d557049f5fd4ef70ca107ae10b209b1"
+      }
+    },
+    "libero-3x-rtx": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast3x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_libero_fast3x,kernels=best,depth=skip:2,head=libero_fast3x_h_fp8,head_dtype=bf16",
+      "description": "Phase-2 3x+ fast LIBERO student for RTX PRO 6000 (9L/12L FFN=8192 asym192, 1-pass MeanFlow, FP8 q1v_p2; 2.28 ms GPU, 3.60x over a17; passed 1,000 clean 93.40% & 480 pert 93.12% NI)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_clean_1000": "PASS (93.40% vs 92.20% ref, +1.20 pts, lower_normal -0.42 pts > -2.0 pts)",
+        "libero_10_perturbed_480": "PASS (93.12% vs 91.67% ref, +1.46 pts, lower_normal -1.13 pts > -2.0 pts)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.276,
+          "wall_p50": 2.713,
+          "paced_p50": 3.292,
+          "gpu_busy_15hz_pct": 3.4
+        },
+        "l40s": {
+          "gpu_p50": 2.776,
+          "wall_p50": 3.275,
+          "paced_p50": 3.779,
+          "gpu_busy_15hz_pct": 4.2
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 7.135,
+          "wall_p50": 7.731,
+          "paced_p50": 7.081,
+          "gpu_busy_15hz_pct": 10.7
+        },
+        "jetson_thor_est": [
+          7.13,
+          8.73
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast3x/config.json": "9c49aee6585048cf12b56d2b0aa9551e3a68064fbf4fa8251981abf282114a46",
+        "results/quant/q1v_p2_libero_fast3x.json": "071758e0767fe606eecf5c1ab19cbb0949cdd754f08b63572f86fccb2522559f",
+        "results/train/libero_fast3x_h_fp8/head.pt": "bb9d164b41c05a01e92b88d3600ed86f9d557049f5fd4ef70ca107ae10b209b1"
+      }
+    },
+    "libero-3x-orin": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast3x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_libero_fast3x,kernels=triton,depth=skip:2,head=libero_fast3x_h_orin,head_dtype=bf16",
+      "description": "Phase-2 3x+ fast LIBERO student for Jetson AGX Orin SM87 (9L/12L FFN=8192 asym192, W4A8-INT8 Tensor Cores q4i8; calibrated 18.3-22.1 ms / 9.16x over jetson-orin; 7.50 ms L4; passed 70-ep closed-loop smoke)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_smoke_70": "PASS (clean 90.0%, task8 70.0%, crop 95.0%, blur 90.0%, 0 errors; same QAT ckpt as certified libero-3x)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.736,
+          "wall_p50": 3.161,
+          "paced_p50": 3.83,
+          "gpu_busy_15hz_pct": 4.1
+        },
+        "l40s": {
+          "gpu_p50": 2.933,
+          "wall_p50": 3.443,
+          "paced_p50": 3.746,
+          "gpu_busy_15hz_pct": 4.4
+        },
+        "l4_proxy": {
+          "gpu_p50": 8.103,
+          "wall_p50": 8.729,
+          "paced_p50": 7.497,
+          "gpu_busy_15hz_pct": 12.2
+        },
+        "jetson_orin_est": [
+          18.26,
+          22.12
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast3x/config.json": "9c49aee6585048cf12b56d2b0aa9551e3a68064fbf4fa8251981abf282114a46",
+        "results/quant/q4i8_libero_fast3x.json": "e2807fafb813df09f83d7eeda5d32f93de71c1e6a1e13e523a441d4d45220b6e",
+        "results/train/libero_fast3x_h_orin/head.pt": "8c19940319ab6fa1b1343c1c23185295af93d79cfe910d743252dbbd6132e9b7"
+      }
+    },
+    "droid-3x": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast3x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_droid_fast3x,kernels=triton,depth=skip:2,head=droid_fast3x_h_fp8,head_dtype=bf16",
+      "description": "Phase-2 3x+ fast DROID student (9L/12L FFN=8192 asym192, 1-pass MeanFlow, Triton FP8 q1v_p2; L40S 3.29 ms 4.26x, L4 6.62 ms 5.44x)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.257, e_mean 0.3522, spread 1.223]; perturbed [worst_shift +0.205, e_mean 0.2649, spread 1.089] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.193,
+          "wall_p50": 2.451,
+          "paced_p50": 2.65,
+          "gpu_busy_15hz_pct": 3.3
+        },
+        "l40s": {
+          "gpu_p50": 2.562,
+          "wall_p50": 2.871,
+          "paced_p50": 3.289,
+          "gpu_busy_15hz_pct": 3.8
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 6.951,
+          "wall_p50": 7.46,
+          "paced_p50": 6.625,
+          "gpu_busy_15hz_pct": 10.4
+        },
+        "jetson_thor_est": [
+          7.13,
+          8.73
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast3x/config.json": "24d84ec7f7853f816d9d362f2e230b50c7d8305b7aa74be8a5c99069eb5b9b52",
+        "results/quant/q1v_p2_droid_fast3x.json": "ede9ae3524b8d668955bbdf3453809ebc1899383c5f712abd5d2fa85fe564599",
+        "results/train/droid_fast3x_h_fp8/head.pt": "9c65c20fbf14c4f3c03b1f0ac4b8e8b9592546212c7c487cee4dd40af078e0a6"
+      }
+    },
+    "droid-3x-rtx": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast3x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p2_droid_fast3x,kernels=best,depth=skip:2,head=droid_fast3x_h_fp8,head_dtype=bf16",
+      "description": "Phase-2 3x+ fast DROID student for RTX PRO 6000 (9L/12L FFN=8192 asym192, 1-pass MeanFlow, FP8 q1v_p2; 2.19 ms GPU, 3.73x over a17)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.257, e_mean 0.3522, spread 1.223]; perturbed [worst_shift +0.205, e_mean 0.2649, spread 1.089] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.193,
+          "wall_p50": 2.451,
+          "paced_p50": 2.65,
+          "gpu_busy_15hz_pct": 3.3
+        },
+        "l40s": {
+          "gpu_p50": 2.562,
+          "wall_p50": 2.871,
+          "paced_p50": 3.289,
+          "gpu_busy_15hz_pct": 3.8
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 6.951,
+          "wall_p50": 7.46,
+          "paced_p50": 6.625,
+          "gpu_busy_15hz_pct": 10.4
+        },
+        "jetson_thor_est": [
+          7.13,
+          8.73
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast3x/config.json": "24d84ec7f7853f816d9d362f2e230b50c7d8305b7aa74be8a5c99069eb5b9b52",
+        "results/quant/q1v_p2_droid_fast3x.json": "ede9ae3524b8d668955bbdf3453809ebc1899383c5f712abd5d2fa85fe564599",
+        "results/train/droid_fast3x_h_fp8/head.pt": "9c65c20fbf14c4f3c03b1f0ac4b8e8b9592546212c7c487cee4dd40af078e0a6"
+      }
+    },
+    "droid-3x-orin": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast3x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_droid_fast3x,kernels=triton,depth=skip:2,head=droid_fast3x_h_orin,head_dtype=bf16",
+      "description": "Phase-2 3x+ fast DROID student for Jetson AGX Orin SM87 (9L/12L FFN=8192 asym192, W4A8-INT8 Tensor Cores q4i8; 6.81 ms L4, ~9.2x over jetson-orin)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.255, e_mean 0.3528, spread 1.229]; perturbed [worst_shift +0.207, e_mean 0.2644, spread 1.093] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.39,
+          "wall_p50": 2.676,
+          "paced_p50": 2.829,
+          "gpu_busy_15hz_pct": 3.6
+        },
+        "l40s": {
+          "gpu_p50": 2.849,
+          "wall_p50": 3.149,
+          "paced_p50": 3.578,
+          "gpu_busy_15hz_pct": 4.3
+        },
+        "l4_proxy": {
+          "gpu_p50": 7.893,
+          "wall_p50": 8.367,
+          "paced_p50": 6.808,
+          "gpu_busy_15hz_pct": 11.8
+        },
+        "jetson_orin_est": [
+          18.26,
+          22.12
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast3x/config.json": "24d84ec7f7853f816d9d362f2e230b50c7d8305b7aa74be8a5c99069eb5b9b52",
+        "results/quant/q4i8_droid_fast3x.json": "8b2aa445ad8f76b3da72348797c93c4246d0b83cd757a09cc7bbbf17210bdd4f",
+        "results/train/droid_fast3x_h_orin/head.pt": "3059bdd03d8ee3cc0d63d72af94f63a940b3b32c842221b3ed658a159991894b"
+      }
+    },
+    "libero-5x": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast5x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_p3_libero_fast5x,kernels=triton,depth=skip:2,head=libero_fast5x_h,head_dtype=bf16",
+      "description": "Phase-3 5x+ LIBERO student (7L/11L FFN=6144 asym192, TreeWY64+Hadamard, euler1 Model Soup, GPTQ lin4 q4a8_p3 320 MB, 1-pass MeanFlow; L40S 2.72 ms 5.16x, L4 5.21 ms 6.92x, Thor 5.37-6.72 ms 5.39x; passed 70-ep closed-loop smoke)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_smoke_70": "PASS (clean 90.0%, task8 55.0%, crop 80.0%, blur 95.0%, 0 errors; same QAT ckpt as certified libero-5x-rtx)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.019,
+          "wall_p50": 2.31,
+          "paced_p50": 2.499,
+          "gpu_busy_15hz_pct": 3.0
+        },
+        "l40s": {
+          "gpu_p50": 2.228,
+          "wall_p50": 2.52,
+          "paced_p50": 2.716,
+          "gpu_busy_15hz_pct": 3.3
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 4.971,
+          "wall_p50": 5.548,
+          "paced_p50": 5.21,
+          "gpu_busy_15hz_pct": 7.5
+        },
+        "jetson_thor_est": [
+          5.37,
+          6.72
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast5x/config.json": "53b7f6ae067864e4f630a31b02a0cf98802b9c3d5be72f132ea7590e2d3ce78b",
+        "results/quant/q4a8_p3_libero_fast5x.json": "4dabc587143d41cfc52d36a2fdbba64ba947f5d8ea9f5286737a29a974e1b9c1",
+        "results/train/libero_fast5x_h/head.pt": "0050df5f7882b52bbab477d70021954eb2f181afe9b4621e8f8f510e640bf739"
+      }
+    },
+    "libero-5x-rtx": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast5x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p3_libero_fast5x,kernels=best,depth=skip:2,head=libero_fast5x_h_fp8,head_dtype=bf16",
+      "description": "Phase-3 5x+ LIBERO student for RTX PRO 6000 / L40S / Thor (7L/11L FFN=6144 asym192, TreeWY64+Hadamard, euler1 Model Soup, GPTQ FP8 q1v_p3 434 MB; RTX 1.78 ms GPU 4.61x, L40S 2.76 ms 5.07x, L4 5.43 ms 6.64x, Thor 5.35-6.50 ms 5.50x; passed 1,000 clean 92.60% +0.40 pts & 480 pert 92.29% +0.63 pts NI)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_clean_1000": "PASS (92.60% vs 92.20% ref, +0.40 pts, lower_normal -1.25 pts > -2.0 pts)",
+        "libero_10_perturbed_480": "PASS (92.29% vs 91.67% ref, +0.62 pts, lower_normal -1.82 pts > -2.0 pts)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 1.775,
+          "wall_p50": 2.081,
+          "paced_p50": 2.607,
+          "gpu_busy_15hz_pct": 2.7
+        },
+        "l40s": {
+          "gpu_p50": 2.188,
+          "wall_p50": 2.514,
+          "paced_p50": 2.764,
+          "gpu_busy_15hz_pct": 3.3
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 5.005,
+          "wall_p50": 5.532,
+          "paced_p50": 5.426,
+          "gpu_busy_15hz_pct": 7.5
+        },
+        "jetson_thor_est": [
+          5.35,
+          6.5
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast5x/config.json": "53b7f6ae067864e4f630a31b02a0cf98802b9c3d5be72f132ea7590e2d3ce78b",
+        "results/quant/q1v_p3_libero_fast5x.json": "58a7a53cd44a10f845efa75a8fe17cee1c61f27498496bcfdac9c479d1b4c90b",
+        "results/train/libero_fast5x_h_fp8/head.pt": "83dedcedb6c5114b32efc8f4d9a48b2fb764ffac22a1bf44316be1e5126a08e1"
+      }
+    },
+    "libero-5x-orin": {
+      "status": "closed_loop_certified",
+      "engine": "edge",
+      "model": "checkpoints/libero_fast5x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_p3_libero_fast5x,kernels=triton,depth=skip:2,head=libero_fast5x_h_orin,head_dtype=bf16",
+      "description": "Phase-3 5x+ LIBERO student for Jetson AGX Orin SM87 (7L/11L FFN=6144 asym192, TreeWY64+Hadamard, full W4A8-INT8 GPTQ q4i8_p3 292 MB; calibrated 15.40-18.33 ms / 10.97x over jetson-orin; L4 6.07 ms; passed 70-ep closed-loop smoke)",
+      "vllm_imported": false,
+      "gates": {
+        "libero_10_smoke_70": "PASS (clean 90.0%, task8 65.0%, crop 90.0%, blur 90.0%, 0 errors; same QAT ckpt as certified libero-5x-rtx)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 2.117,
+          "wall_p50": 2.414,
+          "paced_p50": 2.502,
+          "gpu_busy_15hz_pct": 3.2
+        },
+        "l40s": {
+          "gpu_p50": 2.484,
+          "wall_p50": 2.768,
+          "paced_p50": 2.963,
+          "gpu_busy_15hz_pct": 3.7
+        },
+        "l4_proxy": {
+          "gpu_p50": 5.668,
+          "wall_p50": 6.298,
+          "paced_p50": 6.074,
+          "gpu_busy_15hz_pct": 8.5
+        },
+        "jetson_orin_est": [
+          15.4,
+          18.33
+        ]
+      },
+      "sha256": {
+        "checkpoints/libero_fast5x/config.json": "53b7f6ae067864e4f630a31b02a0cf98802b9c3d5be72f132ea7590e2d3ce78b",
+        "results/quant/q4i8_p3_libero_fast5x.json": "8df3c80def7525d283f95f0a7ede5aa6179514b70570e97aa1e26921ce58f02f",
+        "results/train/libero_fast5x_h_orin/head.pt": "afebce1ec1099ec572d10d957ee286d13d7abe98000451d5b9eb8ebb485d6f8f"
+      }
+    },
+    "droid-5x": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast5x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_p3_droid_fast5x,kernels=triton,depth=skip:2,head=droid_fast5x_h,head_dtype=bf16",
+      "description": "Phase-3 5x+ DROID student (7L/11L FFN=6144 asym192, 535 shards, R1-whitened + TreeWY64 + euler1 Soup, GPTQ lin4 q4a8_p3; RTX 1.72 ms 4.78x, L40S 3.14 ms 4.46x, L4 5.75 ms 6.27x; test9 pert e_mean 0.280, pert spread 0.953 PASS)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.365, e_mean 0.3382, spread 1.147]; perturbed [worst_shift +0.421, e_mean 0.2801, spread 0.953 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 1.715,
+          "wall_p50": 2.006,
+          "paced_p50": 2.14,
+          "gpu_busy_15hz_pct": 2.6
+        },
+        "l40s": {
+          "gpu_p50": 2.205,
+          "wall_p50": 2.612,
+          "paced_p50": 3.14,
+          "gpu_busy_15hz_pct": 3.3
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 5.099,
+          "wall_p50": 5.877,
+          "paced_p50": 5.747,
+          "gpu_busy_15hz_pct": 7.6
+        },
+        "jetson_thor_est": [
+          5.37,
+          6.72
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast5x/config.json": "31d30e7d0f99d361d1a6167509a784db1e6f46a20e26a5d2b9413abf77b8dc5d",
+        "results/quant/q4a8_p3_droid_fast5x.json": "c044c139f10ff9f44ff17591c8b103b2d08241962ecc05177cf2c0ec1eaee4a3",
+        "results/train/droid_fast5x_h/head.pt": "9dba7093accfdf414e2e10044e6590b663192ecf97e42c7d17c4c0543f4e8adc"
+      }
+    },
+    "droid-5x-rtx": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast5x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p3_droid_fast5x,kernels=best,depth=skip:2,head=droid_fast5x_h_fp8,head_dtype=bf16",
+      "description": "Phase-3 5x+ DROID student for RTX PRO 6000 (7L/11L FFN=6144 asym192, 535 shards, R1-whitened + TreeWY64 + euler1 Soup, GPTQ FP8 q1v_p3; RTX 1.67 ms GPU 4.89x, L40S 3.05 ms 4.60x, L4 5.75 ms 6.27x; test9 e_mean 0.338 clean / 0.280 pert)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.340, e_mean 0.3378, spread 1.149]; perturbed [worst_shift +0.393, e_mean 0.2800, spread 0.949 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 1.674,
+          "wall_p50": 1.994,
+          "paced_p50": 2.095,
+          "gpu_busy_15hz_pct": 2.5
+        },
+        "l40s": {
+          "gpu_p50": 2.143,
+          "wall_p50": 2.412,
+          "paced_p50": 3.048,
+          "gpu_busy_15hz_pct": 3.2
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 5.165,
+          "wall_p50": 5.856,
+          "paced_p50": 5.748,
+          "gpu_busy_15hz_pct": 7.7
+        },
+        "jetson_thor_est": [
+          5.35,
+          6.5
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast5x/config.json": "31d30e7d0f99d361d1a6167509a784db1e6f46a20e26a5d2b9413abf77b8dc5d",
+        "results/quant/q1v_p3_droid_fast5x.json": "979626af9922e43b4d09e3c02c81f960500145cb36c0b379f3a0b35b59db1737",
+        "results/train/droid_fast5x_h_fp8/head.pt": "7416d667cdefb37c7d5749f648d349f4765671dc90533304f44966394ff5a608"
+      }
+    },
+    "droid-5x-orin": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_fast5x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_p3_droid_fast5x,kernels=triton,depth=skip:2,head=droid_fast5x_h_orin,head_dtype=bf16",
+      "description": "Phase-3 5x+ DROID student for Jetson AGX Orin SM87 (7L/11L FFN=6144 asym192, full W4A8-INT8 GPTQ q4i8_p3 292 MB; L4 6.41 ms 5.62x, ~10.97x Orin; test9 pert e_mean 0.278, matches FP8 within 0.0004)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.399, e_mean 0.3382, spread 1.156]; perturbed [worst_shift +0.436, e_mean 0.2783, spread 0.968 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 1.945,
+          "wall_p50": 2.267,
+          "paced_p50": 2.452,
+          "gpu_busy_15hz_pct": 2.9
+        },
+        "l4_proxy": {
+          "gpu_p50": 5.895,
+          "wall_p50": 6.755,
+          "paced_p50": 6.409,
+          "gpu_busy_15hz_pct": 8.8
+        },
+        "jetson_orin_est": [
+          15.4,
+          18.33
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_fast5x/config.json": "31d30e7d0f99d361d1a6167509a784db1e6f46a20e26a5d2b9413abf77b8dc5d",
+        "results/quant/q4i8_p3_droid_fast5x.json": "24d74c59462b8baa048c825b93f3d6a3df9133aa4ae37fba142383db29a3fbea",
+        "results/train/droid_fast5x_h_orin/head.pt": "713a3154d4ba37b8608cfaa111d1ea0502a11cb3c6c64740b98cc6f27e7f91a6"
+      }
+    },
+    "droid-r1-2x": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_r1_2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4a8_p3_droid_r1_2x,kernels=triton,depth=skip:2,head=droid_r1_2x_h,head_dtype=bf16",
+      "description": "Phase-3 2x+ DROID high-capacity student (14L/15L FFN=8192 asym192, depth=skip:2, 2-pass, 535 shards, TreeWY64+euler2 Soup, GPTQ lin4 q4a8_p3; L40S 5.87 ms 2.39x, L4 11.69 ms 3.08x, Thor 13.28-16.79 ms 2.17x; test9 shift +0.322, pert e_mean 0.281)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.322, e_mean 0.3491, spread 1.098]; perturbed [worst_shift +0.322, e_mean 0.2811, spread 0.870 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 3.961,
+          "wall_p50": 4.257,
+          "paced_p50": 4.399,
+          "gpu_busy_15hz_pct": 5.9
+        },
+        "l40s": {
+          "gpu_p50": 4.845,
+          "wall_p50": 5.326,
+          "paced_p50": 5.865,
+          "gpu_busy_15hz_pct": 7.3
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 13.492,
+          "wall_p50": 14.17,
+          "paced_p50": 11.693,
+          "gpu_busy_15hz_pct": 20.2
+        },
+        "jetson_thor_est": [
+          13.28,
+          16.79
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_r1_2x/config.json": "ebb19ed0d929944a1d4324e3f927dae3f07e9fe912aff8d027797b5174bf13e4",
+        "results/quant/q4a8_p3_droid_r1_2x.json": "be9435d06fe8232e22c83b1e73d23ea07f01b5db5cd4d5edc20279008f29fe04",
+        "results/train/droid_r1_2x_h/head.pt": "807e4d7b928733b1a29ec46cccbdee382cfeac19804df882845b249a1d89976c"
+      }
+    },
+    "droid-r1-2x-rtx": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_r1_2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p3_droid_r1_2x,kernels=best,depth=skip:2,head=droid_r1_2x_h_fp8,head_dtype=bf16",
+      "description": "Phase-3 2x+ DROID high-capacity student for RTX PRO 6000 / L40S / Thor (14L/15L FFN=8192 asym192, depth=skip:2, 2-pass, GPTQ FP8 q1v_p3; RTX 3.81 ms GPU 2.15x, L40S 5.71 ms 2.45x, L4 11.71 ms 3.08x, Thor 13.17-16.12 ms 2.23x; test9 shift +0.302)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.302, e_mean 0.3478, spread 1.100]; perturbed [worst_shift +0.338, e_mean 0.2831, spread 0.873 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 3.814,
+          "wall_p50": 4.12,
+          "paced_p50": 4.182,
+          "gpu_busy_15hz_pct": 5.7
+        },
+        "l40s": {
+          "gpu_p50": 4.812,
+          "wall_p50": 5.223,
+          "paced_p50": 5.711,
+          "gpu_busy_15hz_pct": 7.2
+        },
+        "l4_thor_proxy": {
+          "gpu_p50": 13.102,
+          "wall_p50": 13.74,
+          "paced_p50": 11.713,
+          "gpu_busy_15hz_pct": 19.7
+        },
+        "jetson_thor_est": [
+          13.17,
+          16.12
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_r1_2x/config.json": "ebb19ed0d929944a1d4324e3f927dae3f07e9fe912aff8d027797b5174bf13e4",
+        "results/quant/q1v_p3_droid_r1_2x.json": "20b27af5f95c3a9c2a54824bab47437d29d59c949340b2332cc86cc065c1b6a0",
+        "results/train/droid_r1_2x_h_fp8/head.pt": "53f880c30848755385a7d102076ecebb00e6385a6eda1a097815e172a0bafe72"
+      }
+    },
+    "droid-r1-2x-orin": {
+      "status": "latency_verified_experimental_open_loop",
+      "engine": "edge",
+      "model": "checkpoints/droid_r1_2x",
+      "lossy": "tokens=asym192,merge=vit:3,prop=both,weights=q4i8_p3_droid_r1_2x,kernels=triton,depth=skip:2,head=droid_r1_2x_h_orin,head_dtype=bf16",
+      "description": "Phase-3 2x+ DROID high-capacity student for Jetson AGX Orin SM87 (14L/15L FFN=8192 asym192, depth=skip:2, 2-pass, W4A8-INT8 GPTQ q4i8_p3 776 MB; calibrated 35.04-41.37 ms / 4.84x over jetson-orin; L4 12.96 ms 2.78x)",
+      "vllm_imported": false,
+      "gates": {
+        "droid_r1_test9_h8": "clean [worst_shift +0.312, e_mean 0.3459, spread 1.105]; perturbed [worst_shift +0.308, e_mean 0.2831, spread 0.882 (PASS)] (exceeds unpruned e_mean<=0.03 gate)"
+      },
+      "latency_ms": {
+        "rtx_pro_6000": {
+          "gpu_p50": 4.311,
+          "wall_p50": 4.645,
+          "paced_p50": 4.783,
+          "gpu_busy_15hz_pct": 6.5
+        },
+        "l40s": {
+          "gpu_p50": 5.386,
+          "wall_p50": 5.928,
+          "paced_p50": 6.321,
+          "gpu_busy_15hz_pct": 8.1
+        },
+        "l4_proxy": {
+          "gpu_p50": 15.007,
+          "wall_p50": 15.723,
+          "paced_p50": 12.955,
+          "gpu_busy_15hz_pct": 22.5
+        },
+        "jetson_orin_est": [
+          35.04,
+          41.37
+        ]
+      },
+      "sha256": {
+        "checkpoints/droid_r1_2x/config.json": "ebb19ed0d929944a1d4324e3f927dae3f07e9fe912aff8d027797b5174bf13e4",
+        "results/quant/q4i8_p3_droid_r1_2x.json": "0fdb35b5a79b9a8752200b058b0e87127e8b3cb4d587d2101d845b2673a4d19d",
+        "results/train/droid_r1_2x_h_orin/head.pt": "113d711692434278aba7f1aa593aa224278df197f7b12536186812bead61cbfa"
       }
     },
     "a17-fast": {

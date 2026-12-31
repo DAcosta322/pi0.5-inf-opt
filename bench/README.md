@@ -11,7 +11,7 @@ This directory contains **active production verification & benchmarking tools** 
 | [`aot_check.py`](aot_check.py) | Cross-architecture Triton AOT compiler check (verifies **0 failures and 0 B register spills** without a GPU):<br>`CUDA_VISIBLE_DEVICES= python bench/aot_check.py --arches sm_87,sm_89,sm_110,sm_120 int8 w4a8 lane prefetch` |
 | [`edge_bench.py`](edge_bench.py) | Standalone zero-vLLM `EdgePolicy` benchmark (cold load, peak VRAM, stage breakdown, back-to-back & 15 Hz paced latency, CPU %):<br>`python bench/edge_bench.py --preset a17 --pace-hz 15` |
 | [`contention_bench.py`](contention_bench.py) | 15 Hz robot pacing under co-located competing GPU load (~25–40% busy), counting missed control deadlines. |
-| [`tune_edge.py`](tune_edge.py) | Autotunes split-K FP8, `lin4` W4A8, W8A8 INT8, W4A8-INT8, `int4_g128` W4A16, SigLIP, and attention tiles (including `--small-m --merge-into` for merged-token `M <= 256` & `FFN=8192` shapes), writing [`../results/profiles/`](../results/profiles). |
+| [`tune_edge.py`](tune_edge.py) | Autotunes split-K FP8, `lin4` W4A8, W8A8 INT8, W4A8-INT8, `int4_g128` W4A16, SigLIP, and attention tiles (including `--small-m --merge-into` for merged-token `M <= 256` & `FFN ∈ {6144, 8192, 16384}` shapes), writing [`../results/profiles/`](../results/profiles). |
 | [`roofline.py`](roofline.py) | Calibrated multi-GPU hardware roofline model generating [`../results/roofline.json`](../results/roofline.json) (Jetson AGX Thor / Orin projections). |
 | [`serve_e2e.py`](serve_e2e.py) | End-to-end WebSocket server latency & parity verification against in-process lanes. |
 | [`ni_analysis.py`](ni_analysis.py) | Paired non-inferiority statistical analysis helper. |
@@ -36,11 +36,11 @@ This directory contains **active production verification & benchmarking tools** 
 
 ## 3. Historical Modal Job Definitions (`*_job.sh`)
 
-Shell scripts invoked via `scripts/modal_jobs.sh submit <name> bash bench/<script>.sh` (sharing [`job_common.sh`](job_common.sh) and [`distill_common.sh`](distill_common.sh)):
+Shell scripts invoked via `scripts/modal_jobs.sh submit <name> bash bench/<script>.sh` (sharing [`job_common.sh`](job_common.sh), [`distill_common.sh`](distill_common.sh), and [`score_r1_dir.sh`](score_r1_dir.sh)):
 
 | Naming Prefix | Experiment Track (see [`../docs/EXPERIMENTS.md`](../docs/EXPERIMENTS.md) & [`../docs/MODAL_2X_PLAYBOOK.md`](../docs/MODAL_2X_PLAYBOOK.md)) |
 |---|---|
-| `fast2x_job.sh`, `fast3x_job.sh` | Certified Phase-1 (`fast2x`, `2.13–7.97×`) and Phase-2 (`fast3x`, `3.60–9.16×`) multi-GPU student distillation, QAT, LIBERO-10 paired NI, and DROID pipelines. |
+| `fast2x_job.sh`, `fast3x_job.sh`, `fast5x_job.sh` | Certified Phase-1 (`fast2x`, `2.13–7.97×`), Phase-2 (`fast3x`, `3.60–9.16×`), and Phase-3 (`fast5x` + `droid-r1-2x`, `4.61–10.97×`) multi-GPU student distillation, Model Soup, `TreeWY64` QAT, GPTQ, LIBERO-10 paired NI, and 535-shard DROID pipelines. |
 | `phase0_job.sh` – `phase6r1_job.sh` | Initial baseline, fast-lane CUDA graph, sampler, quantization, and depth phases. |
 | `a2_job.sh` – `a18_job.sh` | Strict single-frame distillation & QAT track (`a14` -> `a17` production default). |
 | `j1_*.sh`, `j2_*.sh`, `j3_*.sh` | Standalone multi-arch edge overhaul, 4-bit W4A8/NVFP4 hybrid training, and LIBERO certification. |

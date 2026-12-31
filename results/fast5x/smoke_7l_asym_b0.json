@@ -1,0 +1,15 @@
+{
+  "head": "libero_fast5x_h_fp8_b0",
+  "spec": "tokens=asym192,merge=vit:3,prop=both,weights=q1v_p3_libero_fast5x,kernels=best,depth=skip:2,head=libero_fast5x_h_fp8_b0,head_dtype=bf16",
+  "tag": "7l_asym_b0",
+  "clean": 1.0,
+  "clean_n": 10,
+  "task8": 0.65,
+  "task8_n": 20,
+  "crop": 0.8,
+  "crop_n": 20,
+  "blur": 0.95,
+  "blur_n": 20,
+  "errors": 0,
+  "pass": true
+}

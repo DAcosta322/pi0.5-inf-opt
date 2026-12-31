@@ -296,3 +296,110 @@ def augment_images_multicam(imgs: torch.Tensor, p: float) -> torch.Tensor:
         x.mul(255.0).round().clamp(0.0, 255.0).to(torch.uint8).reshape(n, c, 3, hc, w).permute(0, 1, 3, 4, 2)
     )
     return out
+
+
+def augment_images_r1_perturb(imgs: torch.Tensor, p: float) -> torch.Tensor:
+    """GPU batched augmentation aligned with `pi05_vllm/perturb.py`'s 6 R1 perturbation kinds.
+
+    For each selected frame, picks one perturbation kind uniformly across
+    `(brightness, contrast, blur, noise, crop, jpeg)` and applies independent per-camera draws inside the active
+    non-letterbox content rows `[r0:r1)`, preserving black letterbox bars as exact zeros.
+    """
+    import torch.nn.functional as F
+
+    b, c, h, w, _ = imgs.shape
+    dev = imgs.device
+    idx = (torch.rand(b, device=dev) < p).nonzero().squeeze(1)
+    if len(idx) == 0:
+        return imgs
+    nonblack = (imgs.amax(dim=(0, 1, 3, 4)) > 0).nonzero().squeeze(1)
+    r0, r1 = (int(nonblack[0]), int(nonblack[-1]) + 1) if len(nonblack) > 0 else (0, h)
+    hc = r1 - r0
+    n = len(idx)
+    x = imgs[idx, :, r0:r1, :, :].float().div(255.0).permute(0, 1, 4, 2, 3)  # [n, c, 3, hc, w]
+    kinds = torch.randint(0, 6, (n,), device=dev)
+
+    # 0: brightness (x 0.72..0.82 or 1.18..1.28)
+    m0 = (kinds == 0).nonzero().squeeze(1)
+    if len(m0) > 0:
+        hi = torch.randint(0, 2, (len(m0), c, 1, 1, 1), device=dev).bool()
+        fac = torch.where(hi, 1.18 + 0.10 * torch.rand(len(m0), c, 1, 1, 1, device=dev),
+                          0.72 + 0.10 * torch.rand(len(m0), c, 1, 1, 1, device=dev))
+        x[m0] = (x[m0] * fac).clamp(0.0, 1.0)
+
+    # 1: contrast ((x - mean) * (0.68..0.76 or 1.24..1.34) + mean)
+    m1 = (kinds == 1).nonzero().squeeze(1)
+    if len(m1) > 0:
+        hi = torch.randint(0, 2, (len(m1), c, 1, 1, 1), device=dev).bool()
+        fac = torch.where(hi, 1.24 + 0.10 * torch.rand(len(m1), c, 1, 1, 1, device=dev),
+                          0.68 + 0.08 * torch.rand(len(m1), c, 1, 1, 1, device=dev))
+        mean = x[m1].mean(dim=(2, 3, 4), keepdim=True)
+        x[m1] = ((x[m1] - mean) * fac + mean).clamp(0.0, 1.0)
+
+    # 2: Gaussian blur (radius ~1.0..1.4 px)
+    m2 = (kinds == 2).nonzero().squeeze(1)
+    if len(m2) > 0:
+        xb = x[m2].reshape(-1, 3, hc, w)
+        nb = xb.shape[0]
+        sigma = 1.0 + 0.4 * torch.rand(nb, 1, device=dev)
+        coords = torch.arange(-3, 4, device=dev, dtype=x.dtype).view(1, 7)
+        k1 = torch.exp(-0.5 * (coords / sigma).pow(2))
+        k1 = k1 / k1.sum(dim=1, keepdim=True)
+        kh = k1[:, None, None, :].expand(nb, 3, 1, 7).reshape(nb * 3, 1, 1, 7)
+        kv = k1[:, None, :, None].expand(nb, 3, 7, 1).reshape(nb * 3, 1, 7, 1)
+        xg = xb.reshape(1, nb * 3, hc, w)
+        xg = F.conv2d(F.pad(xg, (3, 3, 0, 0), mode="reflect"), kh, groups=nb * 3)
+        xg = F.conv2d(F.pad(xg, (0, 0, 3, 3), mode="reflect"), kv, groups=nb * 3)
+        x[m2] = xg.reshape(len(m2), c, 3, hc, w).clamp(0.0, 1.0)
+
+    # 3: additive Gaussian sensor noise (std 4..8 / 255)
+    m3 = (kinds == 3).nonzero().squeeze(1)
+    if len(m3) > 0:
+        std = (4.0 + 4.0 * torch.rand(len(m3), c, 1, 1, 1, device=dev)) / 255.0
+        x[m3] = (x[m3] + torch.randn_like(x[m3]) * std).clamp(0.0, 1.0)
+
+    # 4: aspect-preserving 86-92% content-box crop
+    m4 = (kinds == 4).nonzero().squeeze(1)
+    if len(m4) > 0:
+        xc = x[m4].reshape(-1, 3, hc, w)
+        nc = xc.shape[0]
+        s = 0.86 + 0.06 * torch.rand(nc, device=dev)
+        max_off = 1.0 - s
+        theta = torch.zeros(nc, 2, 3, device=dev, dtype=x.dtype)
+        theta[:, 0, 0] = s
+        theta[:, 1, 1] = s
+        theta[:, 0, 2] = (torch.rand(nc, device=dev) * 2.0 - 1.0) * max_off
+        theta[:, 1, 2] = (torch.rand(nc, device=dev) * 2.0 - 1.0) * max_off
+        grid = F.affine_grid(theta, list(xc.shape), align_corners=False)
+        x[m4] = F.grid_sample(xc, grid, mode="bilinear", padding_mode="border", align_corners=False).reshape(
+            len(m4), c, 3, hc, w
+        )
+
+    # 5: GPU JPEG quality ~35 proxy (4:2:0 chroma subsampling + 8x8 block high-frequency damping & quantization)
+    m5 = (kinds == 5).nonzero().squeeze(1)
+    if len(m5) > 0:
+        xj = x[m5].reshape(-1, 3, hc, w)
+        r_c, g_c, b_c = xj[:, 0:1], xj[:, 1:2], xj[:, 2:3]
+        y_l = 0.299 * r_c + 0.587 * g_c + 0.114 * b_c
+        cb = -0.168736 * r_c - 0.331264 * g_c + 0.5 * b_c
+        cr = 0.5 * r_c - 0.418688 * g_c - 0.081312 * b_c
+        # 4:2:0 chroma subsampling + coarse quantization
+        c_lo = F.interpolate(torch.cat([cb, cr], dim=1), scale_factor=0.5, mode="area")
+        c_q = (c_lo * 20.0).round() / 20.0
+        c_up = F.interpolate(c_q, size=(hc, w), mode="bilinear", align_corners=False)
+        # 8x8 block luma smoothing + coarse step quantization
+        bh, bw = max(1, hc // 8), max(1, w // 8)
+        y_blk = F.interpolate(F.adaptive_avg_pool2d(y_l, (bh, bw)), size=(hc, w), mode="nearest")
+        y_detail = ((y_l - y_blk) * 14.0).round() / 14.0
+        y_q = (y_blk + 0.72 * y_detail).clamp(0.0, 1.0)
+        cb_u, cr_u = c_up[:, 0:1], c_up[:, 1:2]
+        r_o = (y_q + 1.402 * cr_u).clamp(0.0, 1.0)
+        g_o = (y_q - 0.344136 * cb_u - 0.714136 * cr_u).clamp(0.0, 1.0)
+        b_o = (y_q + 1.772 * cb_u).clamp(0.0, 1.0)
+        x[m5] = torch.cat([r_o, g_o, b_o], dim=1).reshape(len(m5), c, 3, hc, w)
+
+    out = imgs.clone()
+    out[idx, :, r0:r1, :, :] = (
+        x.mul(255.0).round().clamp(0.0, 255.0).to(torch.uint8).permute(0, 1, 3, 4, 2)
+    )
+    return out

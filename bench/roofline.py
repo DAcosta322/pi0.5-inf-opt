@@ -211,6 +211,8 @@ def siglip(
     *,
     merge_vit: int | None = None,
     merged_rows: int | None = None,
+    merge_vit2: int | None = None,
+    merged_rows2: int | None = None,
 ) -> None:
     v = s["v"]
     d, f, hd = v["hidden_size"], v["intermediate_size"], v["hidden_size"] // v["num_attention_heads"]
@@ -219,7 +221,12 @@ def siglip(
     f1 = fmts.get("siglip_fc1", "bf16")
     f2 = fmts.get("siglip_fc2", "bf16")
     for li in layers:
-        cur = merged_rows if (merge_vit is not None and merged_rows is not None and li >= merge_vit) else rows
+        if merge_vit2 is not None and merged_rows2 is not None and li >= merge_vit2:
+            cur = merged_rows2
+        elif merge_vit is not None and merged_rows is not None and li >= merge_vit:
+            cur = merged_rows
+        else:
+            cur = rows
         c.gemm(d, 3 * d, cur, fq, "fp8" if fq == "fp8" else None)
         if cur == 192 and s["cams"] == 2:
             c.attn(64, 64, v["num_attention_heads"], hd, v["num_attention_heads"], times=1)
@@ -274,14 +281,28 @@ def expert(c: Count, s: dict, passes: int, fmts: dict[str, str], prefix_rows: in
 
 
 def lane(s: dict, weights: str, full_layers: int, kv_layers: int, passes: int, text: int, head_params: int = 0,
-         head_bf16: bool = False, *, merge_vit: int | None = None, img_tokens: int | None = None) -> dict[str, Count]:
-    fmts, full_img = recipe_formats(weights), s["cams"] * s["patches"]
+         head_bf16: bool = False, *, merge_vit: int | None = None, img_tokens: int | None = None,
+         patches: str = "all", tokens_mode: str = "auto") -> dict[str, Count]:
+    from pi05_vllm.lossy import LETTERBOX_ROWS, hier128_stage2_layer
+
+    fmts = recipe_formats(weights)
+    if patches == "letterbox":
+        r0, r1 = LETTERBOX_ROWS
+        grid = int(round(s["patches"] ** 0.5))
+        full_img = s["cams"] * (r1 - r0) * grid
+    else:
+        full_img = s["cams"] * s["patches"]
     final_img = full_img if img_tokens is None else img_tokens
     proj_img = final_img if merge_vit is not None else full_img
     st = {k: Count() for k in STAGES}
     st["vision_embed"].gemm(3 * s["v"]["patch_size"] ** 2, s["v"]["hidden_size"], full_img)
-    siglip(st["vision_embed"], s, range(s["v"]["num_hidden_layers"]), fmts, full_img,
-           merge_vit=merge_vit, merged_rows=final_img)
+    if tokens_mode == "hier128" and merge_vit is not None:
+        m2 = hier128_stage2_layer(merge_vit, s["v"]["num_hidden_layers"])
+        siglip(st["vision_embed"], s, range(s["v"]["num_hidden_layers"]), fmts, full_img,
+               merge_vit=merge_vit, merged_rows=192, merge_vit2=m2, merged_rows2=final_img)
+    else:
+        siglip(st["vision_embed"], s, range(s["v"]["num_hidden_layers"]), fmts, full_img,
+               merge_vit=merge_vit, merged_rows=final_img)
     fm_p = fmts.get("mm_proj", "bf16")
     st["vision_embed"].gemm(s["v"]["hidden_size"], s["p"]["hidden_size"], proj_img, fm_p, "fp8" if fm_p == "fp8" else None)
     prefix(st["prefix"], s, full_layers, kv_layers, fmts, final_img + text)
@@ -340,9 +361,13 @@ def main() -> None:
     p.add_argument("--passes", type=int, default=None, help="override expert pass count if --head is absent")
     p.add_argument("--merge-vit", type=int, default=None, help="add a merged-ViT lane (e.g. 3 for merge=vit:3)")
     p.add_argument("--img-tokens", type=int, default=None, help="merged image token count (e.g. 192 or 128)")
+    p.add_argument("--patches", default="all", choices=("all", "letterbox"), help="SigLIP patch selection mode")
+    p.add_argument("--tokens-mode", default="auto", choices=("auto", "all", "pool2", "asym192", "hier128"),
+                   help="token merging mode (use hier128 for 2-stage 512->192->128 SigLIP accounting)")
     p.add_argument("--recipe", default=None, help="extra recipe name (or comma-separated list) with --merge-vit / --img-tokens / --skip")
     p.add_argument("--lane-prefix", default="fast2x", help="lane name prefix for custom --recipe lanes (default fast2x)")
     p.add_argument("--skip", type=int, default=2, help="depth=skip:N for custom --recipe lane (default 2)")
+    p.add_argument("--kv-only", default="none", help="depth=kv:A.B.C for custom --recipe lane (overrides --skip)")
     p.add_argument("--no-check", action="store_true", help="skip the check of the config's shapes against the safetensors headers")
     p.add_argument("--measured", action="append", default=[], help="<device>=<ladder json>[:<rung>] (A17's rung)")
     p.add_argument("--measured-edge", action="append", default=[],
@@ -374,8 +399,13 @@ def main() -> None:
         "derivative_call": derivative_call(s),
         "derivative_prepare_original": lane(s, "q1v", n, 0, 10, args.text),
     }
-    if args.recipe is not None or args.merge_vit is not None or args.img_tokens is not None:
-        kv_l = min(n, args.skip + 1)
+    if args.recipe is not None or args.merge_vit is not None or args.img_tokens is not None or args.patches != "all":
+        if args.kv_only != "none":
+            from pi05_vllm.lossy import LossyConfig
+
+            kv_l = len(LossyConfig.parse(f"depth=kv:{args.kv_only}").kv_only_layers(n))
+        else:
+            kv_l = min(n, args.skip + 1)
         if args.recipe is not None:
             recs = [r.strip() for r in args.recipe.split(",") if r.strip()]
         else:
@@ -384,6 +414,7 @@ def main() -> None:
             work[f"{args.lane_prefix}-{rec}"] = lane(
                 s, rec, n - kv_l, kv_l, passes, args.text, head_params, head_bf16=True,
                 merge_vit=args.merge_vit, img_tokens=args.img_tokens,
+                patches=args.patches, tokens_mode=args.tokens_mode,
             )
     def _rel(p_str: str) -> str:
         p = pathlib.Path(p_str)

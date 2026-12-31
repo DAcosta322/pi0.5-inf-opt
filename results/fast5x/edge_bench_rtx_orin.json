@@ -1,0 +1,91 @@
+{
+  "device": {
+    "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "cc": [
+      12,
+      0
+    ],
+    "sms": 188,
+    "vram_mb": 97311.9
+  },
+  "metadata": {
+    "server": "pi05_edge",
+    "engine": "edge",
+    "model": "checkpoints/libero_fast5x",
+    "action_horizon": 10,
+    "action_dim": 7,
+    "lossy": "tokens=asym192,weights=q4i8_p3_libero_fast5x,kernels=triton,depth=skip:2,head=libero_fast5x_h_orin,head_dtype=bf16,merge=vit:3,prop=both",
+    "lossy_digest": "c500d2a1f2a4",
+    "arch_profile": {
+      "name": "sm120_rtx",
+      "cc": [
+        12,
+        0
+      ],
+      "supports_fp8": true,
+      "supports_nvfp4": true,
+      "supports_pdl": true,
+      "prefix_attn": "triton",
+      "vit_attn": "triton",
+      "vit_triton": true,
+      "vit_fc2_pad": true,
+      "splitk_expert": true,
+      "splitk_rope": true,
+      "l2_prefetch_ctas": 64,
+      "preferred_4bit": "nvfp4",
+      "fp8_provider": "cublas",
+      "tuned_file": "/root/pi0.5/results/profiles/sm120_rtx.json",
+      "legacy_step_file": "/root/pi0.5/results/tuned_step_attn.json",
+      "legacy_vit_file": "/root/pi0.5/results/tuned_vit3.json"
+    },
+    "weight_mb": 1288.0,
+    "quant_summary": {
+      "weights": "q4i8_p3_libero_fast5x",
+      "formats": {
+        "int4_g128": 87,
+        "int8_channel": 11
+      }
+    },
+    "wait_mode": "event"
+  },
+  "load_and_capture_s": 27.53,
+  "peak_allocated_mb": 1860.2,
+  "cpu_util_pct_back_to_back": 26.4,
+  "stages_ms": {
+    "vision_embed": 1.022,
+    "prefix": 0.66,
+    "denoise": 0.332,
+    "total": 2.035
+  },
+  "wall_ms": {
+    "n": 300,
+    "mean": 2.399,
+    "p50": 2.414,
+    "p90": 2.452,
+    "p99": 2.536,
+    "p999": 2.761,
+    "max": 2.772
+  },
+  "gpu_ms": {
+    "n": 300,
+    "mean": 2.111,
+    "p50": 2.117,
+    "p90": 2.128,
+    "p99": 2.14,
+    "p999": 2.19,
+    "max": 2.209
+  },
+  "paced_hz": 15.0,
+  "paced_ms": {
+    "n": 150,
+    "mean": 2.541,
+    "p50": 2.502,
+    "p90": 2.768,
+    "p99": 3.159,
+    "p999": 3.36,
+    "max": 3.374
+  },
+  "paced_overruns": 0,
+  "gpu_busy_pct_at_pace": 3.2,
+  "vllm_imported": false
+}

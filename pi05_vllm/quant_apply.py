@@ -751,3 +751,63 @@ RECIPES["q4i8_rtn"] = {
     "weights": {k: (fmt, "rtn") for k, (fmt, _) in RECIPES["q4i8"]["weights"].items()},
     "act": dict(RECIPES["q4i8"]["act"]),
 }
+# Phase-3 (`fast5x` / `droid-r1-2x`) full-GPTQ low-bit recipes:
+# - q1v_p3:   all FP8 (GPTQ) + int4_g128 (GPTQ) expert (RTX / L40S / Thor precision leader)
+# - q4a8_p3:  blockwise-GPTQ 4.5-bit lin4 MLPs + GPTQ FP8 attn/proj + GPTQ int4_g128 expert (L4 / Thor / L40S bandwidth leader)
+# - q4i8_p3:  full-coverage W4A8-INT8 GPTQ (int4_g128 x int8_token across all K%128==0 Gemma/SigLIP linears + GPTQ int8 fc2)
+RECIPES["q1v_p3"] = {
+    "transforms": {},
+    "weights": {
+        **{c: ("fp8_channel", "gptq") for c in _P2_FULL_ACT},
+        "expert_mlp_in": ("int4_g128", "gptq"),
+        "expert_mlp_out": ("int4_g128", "gptq"),
+        "expert_attn": ("int4_g128", "gptq"),
+    },
+    "act": {c: "fp8_token" for c in _P2_FULL_ACT},
+}
+RECIPES["q4a8_p3"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("lin4", "gptq"),
+        "prefix_mlp_out": ("lin4", "gptq"),
+        "siglip_fc1": ("lin4", "gptq"),
+        "siglip_fc2": ("lin4", "gptq"),
+        "siglip_qkv": ("fp8_channel", "gptq"),
+        "siglip_out": ("fp8_channel", "gptq"),
+        "mm_proj": ("fp8_channel", "gptq"),
+        "prefix_qkv": ("fp8_channel", "gptq"),
+        "prefix_o": ("fp8_channel", "gptq"),
+        "expert_mlp_in": ("int4_g128", "gptq"),
+        "expert_mlp_out": ("int4_g128", "gptq"),
+        "expert_attn": ("int4_g128", "gptq"),
+    },
+    "act": {c: "fp8_token" for c in _P2_FULL_ACT},
+}
+RECIPES["q4a8_p3_rtn"] = {
+    "transforms": {},
+    "weights": {k: (fmt, "rtn") for k, (fmt, _) in RECIPES["q4a8_p3"]["weights"].items()},
+    "act": dict(RECIPES["q4a8_p3"]["act"]),
+}
+RECIPES["q4i8_p3"] = {
+    "transforms": {},
+    "weights": {
+        "prefix_mlp_in": ("int4_g128", "gptq"),
+        "prefix_mlp_out": ("int4_g128", "gptq"),
+        "prefix_qkv": ("int4_g128", "gptq"),
+        "prefix_o": ("int4_g128", "gptq"),
+        "siglip_fc1": ("int4_g128", "gptq"),
+        "siglip_fc2": ("int8_channel", "gptq"),
+        "siglip_qkv": ("int4_g128", "gptq"),
+        "siglip_out": ("int4_g128", "gptq"),
+        "mm_proj": ("int4_g128", "gptq"),
+        "expert_mlp_in": ("int4_g128", "gptq"),
+        "expert_mlp_out": ("int4_g128", "gptq"),
+        "expert_attn": ("int4_g128", "gptq"),
+    },
+    "act": {c: "int8_token" for c in _P2_FULL_ACT},
+}
+RECIPES["q4i8_p3_rtn"] = {
+    "transforms": {},
+    "weights": {k: (fmt, "rtn") for k, (fmt, _) in RECIPES["q4i8_p3"]["weights"].items()},
+    "act": dict(RECIPES["q4i8_p3"]["act"]),
+}

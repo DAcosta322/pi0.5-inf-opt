@@ -191,9 +191,54 @@ def gptq(w: torch.Tensor, hessian: torch.Tensor, fmt: str, block: int = 128,
     H += damp * torch.mean(torch.diag(H)) * torch.eye(k, dtype=H.dtype, device=dev)
     hinv = torch.linalg.cholesky(torch.cholesky_inverse(torch.linalg.cholesky(H)), upper=True)
     del H
+    if fmt == "lin4":
+        from pi05_vllm.ops.w4a8 import BASE_MAX, _e4m3_values
+
+        vals = _e4m3_values().to(dev)
+        table = vals[torch.arange(BASE_MAX + 1, device=dev)[:, None] + 4 * torch.arange(8, device=dev)]  # [99, 8]
+        mids = (table[:, 1:] + table[:, :-1]) / 2.0  # [99, 7]
+        top_mag = table[:, 7].contiguous()
+        ws = (w.float().abs().amax(1) / E4M3_MAX).clamp(min=1e-12)
+        nibbles = torch.zeros(n, k, dtype=torch.uint8, device=dev)
+        bases = torch.zeros(n, k // sblk, dtype=torch.uint8, device=dev)
+        for c0 in range(0, k, block):
+            c1 = min(c0 + block, k)
+            Wb = W[:, c0:c1].clone()
+            Eb = torch.zeros_like(Wb)
+            Hb = hinv[c0:c1, c0:c1]
+            for j in range(c1 - c0):
+                col = c0 + j
+                if col % sblk == 0:
+                    x_blk = (Wb[:, j : j + sblk].float() / ws[:, None]).abs()
+                    first = torch.searchsorted(top_mag, x_blk.amax(-1).contiguous()).clamp(max=BASE_MAX)
+                    best_e, best_b = None, None
+                    for t in range(10):
+                        b_try = (first - t).clamp(min=0)
+                        m_try = (x_blk[:, :, None] > mids[b_try][:, None, :]).sum(-1)
+                        e_try = (table[b_try].gather(1, m_try) - x_blk).pow(2).sum(-1)
+                        if best_e is None:
+                            best_e, best_b = e_try, b_try
+                        else:
+                            better = e_try < best_e
+                            best_e = torch.where(better, e_try, best_e)
+                            best_b = torch.where(better, b_try, best_b)
+                    bases[:, col // sblk] = best_b.to(torch.uint8)
+                b_idx = bases[:, col // sblk].long()
+                x_col = Wb[:, j].float() / ws
+                sign_neg = x_col < 0
+                m = (x_col.abs()[:, None] > mids[b_idx]).sum(-1)
+                nibbles[:, col] = (m + 8 * sign_neg.long()).to(torch.uint8)
+                mag = table[b_idx].gather(1, m[:, None]).squeeze(1)
+                q_col = torch.where(sign_neg, -mag, mag) * ws
+                err = (Wb[:, j] - q_col.double()) / Hb[j, j]
+                Wb[:, j:] -= err[:, None] * Hb[j, j:][None, :]
+                Eb[:, j] = err
+            W[:, c1:] -= Eb @ hinv[c0:c1, c1:]
+        return nibbles, torch.cat([bases.float(), ws[:, None]], dim=1)
+
     values = torch.zeros(n, k, dtype=torch.float32, device=dev)
     g = nvfp4_global_scale(w) if fmt == "nvfp4" else None
-    if sblk is None:  # fp8_channel: one scale per row, from the original weights
+    if sblk is None:  # fp8_channel / int8_channel: one scale per row, from the original weights
         scales = block_scales(w, fmt)
     else:
         scales = torch.zeros(n, k // sblk, dtype=torch.float32, device=dev)

@@ -1,6 +1,19 @@
-# π0.5 `fast2x` — Certified 2.13–7.97× Multi-GPU Playbook ($108.34 of $500 Modal Budget)
+# π0.5 Multi-GPU Modal Acceleration Playbook (`fast2x` -> `fast3x` -> `fast5x` + `droid-r1-2x`, `$435.81` of `$1,000` Budget)
 
-This playbook documents the clean, reproducible Modal training, quantization, and closed-loop certification program that cuts standalone zero-vLLM `EdgeEngine` latency by **2.13×–7.97×** across **all five GPU classes** (RTX PRO 6000 Blackwell, L40S, L4, Jetson AGX Thor, and Jetson AGX Orin) while **passing closed-loop robot paired non-inferiority (`<= 2.0` pt margin)** on both **1,000 clean** (`92.10%` vs `92.20%`) and **480 perturbed** (`93.75%` vs `91.67%`) LIBERO-10 episodes — spending **`$108.34` total** (leaving `$391.66` of the `$500` budget unspent).
+This playbook documents the complete, reproducible three-phase Modal training, quantization, and closed-loop certification program that pushes standalone zero-vLLM `EdgeEngine` acceleration from **2.13–7.97×** (Phase 1 `fast2x`, `$108.34`) to **3.60–9.16×** (Phase 2 `fast3x`, `$123.07`) to **4.61–10.97×** (Phase 3 `fast5x`, plus **2.15–4.84×** 14L/15L `droid-r1-2x`, `$204.40`) across **all five GPU classes** (RTX PRO 6000 Blackwell, L40S, L4, Jetson AGX Thor, and Jetson AGX Orin) — passing **closed-loop LIBERO-10 paired non-inferiority (`<= 2.0` pt margin)** on both **1,000 clean** and **480 perturbed** episodes in every phase while spending **`$435.81` cumulative** (`$564.19` of the `$1,000` budget remaining).
+
+## Contents
+
+- **Phase 1 — `fast2x` (`2.13–7.97×`, `$108.34`, `10L/14L` 2-pass)**
+  - [1. Certified Architecture & Why It Hits >=2.0× Everywhere](#1-certified-architecture--why-it-hits-20-everywhere)
+  - [2. Certified Results (`results/fast2x/SCORECARD.md`)](#2-certified-results-resultsfast2xscorecardmd)
+  - [3. Training Recipe: Multi-Camera Augmentation + Tower-Aware WiSE-FT + `--freeze-vision` QAT](#3-training-recipe-multi-camera-augmentation--tower-aware-wise-ft----freeze-vision-qat)
+  - [4. Step-by-Step: Adding Modal Keys & Reproducing End-to-End](#4-step-by-step-adding-modal-keys--reproducing-end-to-end)
+  - [5. Actual Modal Spend Breakdown (`$108.34` / `$500.00` Budget)](#5-actual-modal-spend-breakdown-10834--50000-budget)
+- **Phase 2 — `fast3x` (`3.60–9.16×`, `$123.07`, `9L/12L FFN=8192` 1-pass MeanFlow)**
+  - [6. Certified Phase 2 (`fast3x` — `3.60–9.16×` Multi-GPU Acceleration + `93.40%` / `93.12%` LIBERO-10 NI, `$123.07` of `$500` Cap)](#6-certified-phase-2-fast3x--360916-multi-gpu-acceleration--9340--9312-libero-10-ni-12307-of-500-cap)
+- **Phase 3 — `fast5x` + `droid-r1-2x` (`4.61–10.97×` + `2.15–4.84×`, `$204.40`, `TreeWY64` + `euler1`/`euler2` Soup + GPTQ `lin4`)**
+  - [7. Certified Phase 3 (`fast5x` + `droid-r1-2x` — `4.61–10.97×` Closed-Loop Certified + `2.15–4.84×` 14L/15L DROID, `$204.40` of `$375` Cap)](#7-certified-phase-3-fast5x--droid-r1-2x--4611097-closed-loop-certified--215484-14l15l-droid-20440-of-375-cap)
 
 ---
 
@@ -197,3 +210,75 @@ Per-perturbation closed-loop breakdown (80 paired episodes each, [`results/fast3
 | **Cumulative Phase 1 + Phase 2 Spend** | — | **`$231.41`** | **`$768.59` remaining of `$1,000` combined budget** |
 
 > Full accounting and certified artifacts live in [`results/fast3x/ledger.json`](../results/fast3x/ledger.json), [`results/fast3x/SCORECARD.md`](../results/fast3x/SCORECARD.md), [`results/fast3x/SCORECARD.json`](../results/fast3x/SCORECARD.json), [`results/fast3x/ni_clean_1000.json`](../results/fast3x/ni_clean_1000.json), [`results/fast3x/ni_perturbed_480.json`](../results/fast3x/ni_perturbed_480.json), [`results/fast3x/smoke_orin.json`](../results/fast3x/smoke_orin.json), and [`results/fast3x/roofline_fast3x.json`](../results/fast3x/roofline_fast3x.json).
+
+---
+
+## 7. Certified Phase 3 (`fast5x` + `droid-r1-2x` — `4.61–10.97×` Closed-Loop Certified + `2.15–4.84×` 14L/15L DROID, `$204.40` of `$375` Cap)
+
+Building on Phase 2 (`fast3x`), Phase 3 pushes the standalone zero-vLLM `EdgeEngine` speed frontier to **`4.61×–10.97×` across all five GPU classes** while **beating the lossless 18L/27L 10-step BF16 reference on both 1,000 clean (`92.60%` vs `92.20%`, `+0.40` pts) and 480 perturbed (`92.29%` vs `91.67%`, `+0.63` pts) LIBERO-10 paired non-inferiority**, and expands DROID 1.0.1 training from `215` to **`535` disjoint non-gate shards (`314,224` frames)** across both `droid-5x*` (`7L/11L FFN=6144`, `1.67 ms` RTX `4.89×`) and `droid-r1-2x*` (`14L/15L FFN=8192`, `2.15×–4.84×` across all 5 GPUs) — spending **`$204.40`** of the `$375.00` Phase-3 budget (**`$435.81`** cumulative across Phases 1–3, leaving `$564.19` of the `$1,000.00` total budget unspent).
+
+### A. Phase-3 Architecture, Quantization, & Training Innovations
+
+1. **Pinned In-Graph 2-Camera `GpuImageResizer` (`pi05_vllm/edge/preprocess.py`) + Default `wait_mode="event"`:** Moves aspect-preserving 2-camera bilinear resizing into a captured CUDA graph writing directly into the staged pixel tensor (bit-exact with `resize_with_pad_gpu`), cutting L40S H2D+resize+D2H overhead from `1.31 ms` to `0.25 ms`.
+2. **Offline-Folded `TreeWY64` + Walsh–Hadamard + GeGLU Smooth Scaling (`pi05_vllm/treewy.py`, `0.00 ms` Runtime Cost):** Combines global Walsh–Hadamard rotation (`Q_H`), learnable parallel binary-tree block-64 Householder WY orthogonal rotations ($Q = I - WY^T$, zero-mean reflections commuting with SigLIP LayerNorm), and per-channel GeGLU scaling during STE QAT, folded 100% offline into exported `safetensors` weights.
+3. **Full Blockwise Hessian-Weighted GPTQ (`q1v_p3`, `q4a8_p3`, `q4i8_p3`):** Extends blockwise GPTQ (`block=128`) directly to 4.5-bit `lin4` MLPs alongside `int4_g128` and `fp8_channel`. On `libero-5x`, lane rel L2 vs BF16 drops to **`0.0110`** (`q1v_p3`, `434 MB`), **`0.0155`** (`q4a8_p3`, `320 MB`), and **`0.0132`** (`q4i8_p3`, `292 MB`).
+4. **Schedule-Matched Greedy Tower-Aware Model Soup (`pi05_train/soup.py`, `0.00 ms` Runtime Cost):** Co-initializes specialist runs (`s1`, `s1_aug`, `s1_pert`, `s1_mf`/`s1_end`) from a shared coordinate basis and greedily optimizes separate `(w_vis, w_body)` convex mixtures on the **deployed `--schedule euler1` / `euler2` ODE output**:
+   - `libero-5x` (`euler1`): `1.0275 -> 0.9153` (`-10.9%`), choosing `w_vis=[0.125, 0.25, 0.50, 0.125]` (75% perturbation-hardened vision) and `w_body=[0.7225, 0.15, 0.0, 0.1275]` (85% MeanFlow backbone).
+   - `droid-5x` (`euler1`): `1.1945 -> 0.9811` (`-17.9%`); `droid-r1-2x` (`euler2`): `1.1980 -> 0.9306` (`-22.3%`).
+5. **62.5% Structured Gemma FFN Pruning (`--arch-preset fast5x_asym`, `7L/11L FFN=6144`):** Exact layer subset of `libero_fast3x` / `droid_fast3x` (`keep_text=0,1,5,14,15,16,17`, `keep_vit=0,1,2,4,6,9,12,15,18,21,26`), preserving `tokens=asym192, merge=vit:3` wrist detail while cutting active weights to `292–434 MB` and tuning small-`M` (`M=256, FFN=6144`) Triton tiles across RTX, L40S, and L4.
+6. **535-Shard DROID Expansion + R1 Seed-Std Whitening (`--whiten-cache`, `--whiten`) + Dev Spread/Bias Post-Calibration (`--calibrate-dev`):** Adds 320 disjoint non-gate DROID 1.0.1 shards (`4×` parallel B200 8-sample teacher caches -> `314,224` total training frames), weights action dimensions by `1/σ_d^2`, and applies closed-form dev spread/bias post-calibration to `SamplerHead`.
+
+> **Key Phase-3 Ablation (`hier128` + `euler10` soup vs `asym192` + `euler1` soup):** Initial `7L/10L` and `8L/10L` `tokens=hier128, merge=vit:2` runs with default `--schedule euler10` soup (`w_body` gave `100%` weight to online non-MeanFlow specialists) reached `1.70 ms` RTX (`4.82×`) but missed LIBERO-10 NI by `0.70–0.86` pts (`91.20%` clean / `91.46%` perturbed on `7L b1`). Restoring `tokens=asym192, merge=vit:3` (`7L/11L`) and scoring soup with `--schedule euler1` immediately lifted `7L/11L` above the BF16 10-step teacher on **both** clean (`92.60%`) and perturbed (`92.29%`) LIBERO-10 without needing an `8L` fallback.
+
+### B. Certified Phase-3 Results (`results/fast5x/SCORECARD.md`)
+
+#### 1. Deliverable A — `libero-5x*` 5-GPU Latency Matrix (`7L/11L asym192 FFN=6144 blocks=1`, `0` Overruns)
+
+| GPU Class | Baseline | Phase 2 (`3x`) | Certified `libero-5x*` (`5x`) | Best Recipe | Speedup vs Base | Source |
+|---|---:|---:|---:|---|---:|---|
+| **RTX PRO 6000 (`sm_120`)** | `8.19 ms` | `2.28 ms` | **`1.78 ms` GPU** (`2.08 ms` wall, `2.7%` busy) | `q1v_p3` | **`4.61×`** | Measured (`edge_bench_rtx_fp8.json`) |
+| **L40S (`sm_89`, 864 GB/s)** | `14.02 ms` | `3.78 ms` | **`2.72 ms` paced** (`2.76 ms` `q1v_p3`) | `q4a8_p3` | **`5.16×`** | Measured (`edge_bench_l40s.json`) |
+| **L4 (`sm_89`, 72W Thor proxy)** | `36.04 ms` | `7.08 ms` | **`5.21 ms` paced** (`5.43 ms` `q1v_p3`) | `q4a8_p3` | **`6.92×`** | Measured (`edge_bench_l4.json`) |
+| **Jetson AGX Thor (`sm_110`)** | `32.60 ms` mid | `7.93 ms` | **`5.35–6.50 ms`** (`mid 5.92 ms`) | `q1v_p3` | **`5.51×`** | Calibrated (`roofline_fast5x.json`) |
+| **Jetson AGX Orin (`sm_87`)** | `185.00 ms` | `20.19 ms` | **`15.40–18.33 ms`** (`mid 16.86 ms`, `~59 Hz`) | `q4i8_p3` | **`10.97×`** | Calibrated (`roofline_fast5x.json`) |
+
+#### 2. Closed-Loop LIBERO-10 Paired Non-Inferiority (`<= 2.0` pt Margin, `alpha = 0.05`, `0` Errors)
+
+| Evaluation Suite | Episodes | `libero-5x*` (`7L/11L`, 1-pass) | Lossless 18L/27L 10-Step Ref | Difference | Lower 95% CI (Normal / Bootstrap) | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| **Clean LIBERO-10 (`q1v_p3`)** | **1,000** | **`92.60%`** (`926/1000`) | `92.20%` (`922/1000`) | **`+0.40` pts** | **`-1.25` / `-1.20` pts** (`>> -2.00`) | **PASS** |
+| **Perturbed LIBERO-10 (`q1v_p3`)** | **480** | **`92.29%`** (`443/480`) | `91.67%` (`440/480`) | **`+0.63` pts** | **`-1.82` / `-1.87` pts** (`> -2.00`) | **PASS** |
+| **Orin `q4i8_p3` Smoke (`292 MB`)** | **70** | `clean 90%`, `task8 65%`, `crop 90%`, `blur 90%` | — | `0` errors | — | **PASS** |
+| **`q4a8_p3` Smoke (`320 MB`)** | **70** | `clean 90%`, `task8 55%`, `crop 80%`, `blur 95%` | — | `0` errors | — | **PASS** |
+
+Per-perturbation closed-loop breakdown (80 paired episodes each, [`results/fast5x/ni_perturbed_480.json`](../results/fast5x/ni_perturbed_480.json)):
+- `blur`: **`97.50%`** (`+7.50` pts) · `brightness`: **`91.25%`** (`-1.25` pts) · `contrast`: **`93.75%`** (`+0.00` pts) · `crop`: **`81.25%`** (`-10.00` pts) · `jpeg`: **`93.75%`** (`+3.75` pts) · `noise`: **`96.25%`** (`+3.75` pts).
+
+#### 3. Deliverable B — `droid-5x*` & `droid-r1-2x*` (535 Shards, `314,224` Frames)
+
+| Track | RTX PRO 6000 (`sm_120`) | L40S (`sm_89`) | L4 (`sm_89`) | Jetson AGX Thor (`sm_110` cal.) | Jetson AGX Orin (`sm_87` cal.) | Held-Out `test9` R1 Summary |
+|---|---|---|---|---|---|---|
+| **`droid-5x*`** (`7L/11L FFN=6144`, 1-pass) | **`1.67 ms` GPU** (`4.89×`) | **`3.05 ms` paced** (`4.60×`) | **`5.75 ms` paced** (`6.27×`) | *(same topology as `libero-5x`)* | *(same topology as `libero-5x-orin`)* | Clean `e_mean 0.338`, pert `0.278–0.280`, pert spread PASS (`0.949–0.968`); Orin `q4i8_p3` within `0.0004` of FP8 |
+| **`droid-r1-2x*`** (`14L/15L FFN=8192`, 2-pass) | **`3.81 ms` GPU** (`2.15×`) | **`5.71 ms` paced** (`2.45×`) | **`11.69 ms` paced** (`3.08×`) | **`13.17–16.12 ms`** (`2.23×`) | **`35.04–41.37 ms`** (`4.84×`) | Worst shift `+0.302` clean / `+0.308` pert, pert `e_mean 0.281`, pert spread PASS (`0.870–0.882`) |
+
+### C. Reproducing Phase 3 (`fast5x` + `droid-r1-2x`) & Actual Modal Spend (`$204.40` / `$375.00`)
+
+```bash
+# Preview Phase-3 plan & cost estimates locally ($0)
+.venv/bin/python scripts/run_phase3_program.py --dry-run --budget-usd 375
+
+# Run full Phase-3 pipeline detached on Modal & render scorecard
+.venv/bin/python scripts/run_phase3_program.py --detach --stage all --budget-usd 375
+.venv/bin/python scripts/run_phase3_program.py --stage scorecard
+```
+
+| Phase-3 Run / Category | GPU Mix | Actual Spend | Notes |
+|---|---|---:|---|
+| **Preflight #1 + #2 (`fast5x_preflight`)** | CPU / RTX / L40S / L4 | `$6.35` | 4-arch 0-spill AOT + `FFN=16384`/`6144` tile tuning + 5-GPU preflight gates (`14l_p2` selected) |
+| **Run 1 + 2 (`hier128` 7L/8L ablation)** | B200 / RTXW / RTX / CPU | `$82.50` | `7L/10L` & `8L/10L` `hier128` + `euler10` soup ablation (uncovered `asym192` + `euler1` soup fixes) |
+| **Run 3 (Certified `libero-5x*` `7L/11L asym192` + `droid_expand`)** | B200 / RTXW / RTX / L40S / L4 / CPU | `$50.25` | `M=256, FFN=6144` tuning + LIBERO `7L/11L` train/NI/Orin+`q4a8` smokes/5-GPU benches + 320-shard `droid_expand` |
+| **Run 4 (Certified `droid-5x*` + `droid-r1-2x*` on 535 shards)** | B200 / RTX / L40S / L4 / CPU | `$65.30` | `droid-5x` (`$28.96`) + `droid-r1-2x` (`$34.17`) + orchestrator (`$2.17`); `failed steps: none` |
+| **Phase-3 Total Actual Spend** | — | **`$204.40`** | **`$170.60` remaining (`45.5%` under `$375` Phase-3 cap)** |
+| **Cumulative Phase 1 + 2 + 3 Spend** | — | **`$435.81`** | **`$564.19` remaining of `$1,000` combined budget** |
+
+> Full accounting and certified artifacts live in [`results/fast5x/ledger.json`](../results/fast5x/ledger.json), [`results/fast5x/SCORECARD.md`](../results/fast5x/SCORECARD.md), [`results/fast5x/SCORECARD.json`](../results/fast5x/SCORECARD.json), [`results/fast5x/ni_clean_1000.json`](../results/fast5x/ni_clean_1000.json), [`results/fast5x/ni_perturbed_480.json`](../results/fast5x/ni_perturbed_480.json), [`results/fast5x/smoke_orin.json`](../results/fast5x/smoke_orin.json), [`results/fast5x/smoke_q4a8.json`](../results/fast5x/smoke_q4a8.json), [`results/fast5x/roofline_fast5x.json`](../results/fast5x/roofline_fast5x.json), [`results/fast5x/roofline_droid_r1_2x.json`](../results/fast5x/roofline_droid_r1_2x.json), [`results/fast5x/r1_test9_droid5x/scored/table.json`](../results/fast5x/r1_test9_droid5x/scored/table.json), and [`results/fast5x/r1_test9_droid_r1_2x/scored/table.json`](../results/fast5x/r1_test9_droid_r1_2x/scored/table.json).

@@ -46,7 +46,7 @@ def main() -> None:
     p.add_argument("--preset", choices=presets, default=None)
     p.add_argument("--model", default=str(ROOT / "checkpoints/pi05_droid_vllm"))
     p.add_argument("--lossy", default=None)
-    p.add_argument("--wait-mode", choices=("event", "spin"), default="event")
+    p.add_argument("--wait-mode", choices=("event", "hybrid", "spin"), default="event")
     p.add_argument("--no-gpu-resize", action="store_true")
     p.add_argument("--iters", type=int, default=300)
     p.add_argument("--pace-hz", type=float, default=15.0)

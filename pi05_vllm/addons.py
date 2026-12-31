@@ -56,19 +56,37 @@ class SamplerHead(nn.Module):
     def __init__(self, width: int = 1024, action_dim: int = 32, horizon: int = 15, hidden: int = 512,
                  mix: bool = True, heads: int = 8, blocks: int = 1):
         super().__init__()
-        if blocks < 1 or (blocks > 1 and not mix):
-            raise ValueError(f"blocks must be >= 1 (and 1 without mix), got {blocks}")
+        if blocks < 0 or (blocks > 1 and not mix):
+            raise ValueError(f"blocks must be >= 0 (and <= 1 without mix), got {blocks}")
+        if blocks > 0 and hidden <= 0:
+            raise ValueError(f"hidden must be > 0 when blocks > 0, got hidden={hidden}, blocks={blocks}")
         self.config = dict(width=width, action_dim=action_dim, horizon=horizon, hidden=hidden, mix=mix, heads=heads,
                            blocks=blocks)
         d_in = width + 2 * action_dim
+        if blocks == 0 and hidden == 0:
+            # Pure linear residual head + per-horizon-step bias (3 tiny CUDA graph nodes, <15 us).
+            self.linear = nn.Linear(d_in, action_dim)
+            nn.init.zeros_(self.linear.weight)
+            nn.init.zeros_(self.linear.bias)
+            self.h_bias = nn.Parameter(torch.zeros(horizon, action_dim))
+            self.inp = None
+            self.pos = None
+            self.block = None
+            self.extra = nn.ModuleList()
+            self.out = None
+            return
+
+        self.linear = None
+        self.h_bias = None
         self.inp = nn.Sequential(nn.LayerNorm(d_in), nn.Linear(d_in, hidden))
         self.pos = nn.Parameter(torch.zeros(horizon, hidden))
+
         def layer():
             return nn.TransformerEncoderLayer(hidden, heads, 2 * hidden, dropout=0.0, activation="gelu",
                                               batch_first=True, norm_first=True)
 
-        self.block = layer() if mix else None
-        self.extra = nn.ModuleList(layer() for _ in range(blocks - 1))  # blocks after the first (state-dict compatible)
+        self.block = layer() if (mix and blocks >= 1) else None
+        self.extra = nn.ModuleList(layer() for _ in range(max(blocks - 1, 0)))  # state-dict compatible for blocks>=1
         self.out = nn.Sequential(nn.LayerNorm(hidden), nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, action_dim))
         nn.init.zeros_(self.out[-1].weight)
         nn.init.zeros_(self.out[-1].bias)
@@ -76,6 +94,10 @@ class SamplerHead(nn.Module):
     def forward(self, hidden: torch.Tensor, x: torch.Tensor, eps: torch.Tensor) -> torch.Tensor:
         """hidden [..., H, width], x and eps [..., H, A] -> corrected x [..., H, A] (fp32). The parameters' dtype sets
         the compute dtype: fp32 as trained, or bf16 after cast_params_ (lever head_dtype=bf16); x stays fp32 in the sum."""
+        if self.linear is not None:
+            dt = self.linear.weight.dtype
+            z = torch.cat([hidden.to(dt), x.to(dt), eps.to(dt)], dim=-1)
+            return x.float() + (self.linear(z) + self.h_bias).float()
         lead = x.shape[:-2]
         dt = self.inp[1].weight.dtype
         z = self.inp(torch.cat([hidden.to(dt), x.to(dt), eps.to(dt)], dim=-1)) + self.pos

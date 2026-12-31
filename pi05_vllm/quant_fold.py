@@ -112,7 +112,7 @@ def hadamard_signs(d: int, seed: int) -> torch.Tensor:
 def rotate_rows(w: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:
     """Readers / embedding rows: w D H / sqrt(d) (the transform along the last dimension)."""
     d = w.shape[-1]
-    return fwht(w * signs.to(w.dtype)) / math.sqrt(d)
+    return fwht(w * signs.to(device=w.device, dtype=w.dtype)) / math.sqrt(d)
 
 
 def rotate_cols(w: torch.Tensor, signs: torch.Tensor) -> torch.Tensor:

@@ -9,6 +9,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$(cd "$1" && pwd)"; D="${2:-$SRC/scored}"
 PY="$ROOT/.venv/bin/python"
 [[ -x $PY ]] || PY=python3   # the Modal image installs the venv's packages into its system Python
+rm -rf "$D"
 mkdir -p "$D"
 if [[ -n ${R1_REF_DIR:-} ]]; then
   REF_DIR="$(cd "$R1_REF_DIR" && pwd)"
@@ -16,7 +17,14 @@ if [[ -n ${R1_REF_DIR:-} ]]; then
 else
   ln -sf "$ROOT/results/r1/ref__lossless__2ebc01e7b104.npz" "$ROOT/results/r1/null__lossless__2ebc01e7b104.npz" "$D/"
 fi
-for f in "$SRC"/cand__*.npz; do ln -sf "$f" "$D/"; done
+shopt -s nullglob
+cands=("$SRC"/cand__*.npz)
+shopt -u nullglob
+if [[ ${#cands[@]} -eq 0 ]]; then
+  echo "score_r1_dir.sh: no cand__*.npz files in $SRC" >&2
+  exit 1
+fi
+for f in "${cands[@]}"; do ln -sf "$f" "$D/"; done
 CUDA_VISIBLE_DEVICES= "$PY" -I "$ROOT/scripts/dist_gate.py" table --dir "$D" --out "$D/table.json"
 "$PY" -I - "$D/table.json" <<'PY'
 import json, sys

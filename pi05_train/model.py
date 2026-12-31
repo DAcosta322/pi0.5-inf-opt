@@ -28,7 +28,8 @@ import pathlib
 import torch
 import torch.nn.functional as F
 
-from pi05_vllm.lossy import vit_layer_groups
+from pi05_vllm.lossy import hier128_stage2_layer, vit_layer_groups
+from pi05_vllm.token_select import hier128_wrist_pool
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NEG = -1e30  # additive mask value (finite: fully masked rows cannot occur, every frame has valid rows)
@@ -157,8 +158,8 @@ class Pi05Torch:
         (pool_mode='pool2', 64 tokens/image) or asymmetric 2-camera pooling (pool_mode='asym192': camera 0 2x2 -> 64
         tokens, camera 1 1x2 -> 128 tokens, remaining layers run per camera independently). drop: SigLIP layer indices
         that do not run (lever vitdrop=A:B). par=(A, K): the layers from A on run side by side in groups of K."""
-        if pool_mode not in ("pool2", "asym192"):
-            raise ValueError(f"pool_mode must be 'pool2' or 'asym192', got {pool_mode!r}")
+        if pool_mode not in ("pool2", "asym192", "hier128"):
+            raise ValueError(f"pool_mode must be 'pool2', 'asym192', or 'hier128', got {pool_mode!r}")
         W, p = self.w, "vision_tower.vision_model.embeddings."
         x = pixels_u8.permute(0, 3, 1, 2).to(self.dtype) / 255.0 * 2.0 - 1.0
         x = F.conv2d(x, W[p + "patch_embedding.weight"], W[p + "patch_embedding.bias"], stride=14)
@@ -180,9 +181,9 @@ class Pi05Torch:
                 return torch.utils.checkpoint.checkpoint(self._vision_layer, i, x_in, use_reentrant=False)
             return self._vision_layer(i, x_in)
 
-        if pool_at is not None and pool_mode == "asym192":
+        if pool_at is not None and pool_mode in ("asym192", "hier128"):
             if x.shape[0] % 2 != 0:
-                raise ValueError(f"pool_mode='asym192' expects an even number of images (B * 2), got {x.shape[0]}")
+                raise ValueError(f"pool_mode={pool_mode!r} expects an even number of images (B * 2), got {x.shape[0]}")
             for i in range(pool_at):
                 if i in drop:
                     continue
@@ -197,15 +198,32 @@ class Pi05Torch:
             x2 = x.view(b, 2, t, d)
             x0 = pool2x2(x2[:, 0])
             x1 = x2[:, 1].view(b, g, g // 2, 2, d).float().mean(dim=3).reshape(b, g * (g // 2), d).to(x.dtype)
-            for i in range(pool_at, self.VL):
+            if pool_mode == "asym192":
+                for i in range(pool_at, self.VL):
+                    if i in drop:
+                        continue
+                    x0 = layer(i, x0)
+                    x1 = layer(i, x1)
+                p = "vision_tower.vision_model.post_layernorm."
+                x0 = self.lin(F.layer_norm(x0, (d,), W[p + "weight"], W[p + "bias"], 1e-6), "multi_modal_projector", True)
+                x1 = self.lin(F.layer_norm(x1, (d,), W[p + "weight"], W[p + "bias"], 1e-6), "multi_modal_projector", True)
+                return torch.cat([x0, x1], dim=1)
+            stage2 = hier128_stage2_layer(pool_at, self.VL)
+            for i in range(pool_at, stage2):
                 if i in drop:
                     continue
                 x0 = layer(i, x0)
                 x1 = layer(i, x1)
+            x1 = hier128_wrist_pool(x1, grid=g)  # [B, 64, d]
+            xb = torch.stack([x0, x1], dim=1).reshape(2 * b, x0.shape[1], d)
+            for i in range(stage2, self.VL):
+                if i in drop:
+                    continue
+                xb = layer(i, xb)
             p = "vision_tower.vision_model.post_layernorm."
-            x0 = self.lin(F.layer_norm(x0, (d,), W[p + "weight"], W[p + "bias"], 1e-6), "multi_modal_projector", True)
-            x1 = self.lin(F.layer_norm(x1, (d,), W[p + "weight"], W[p + "bias"], 1e-6), "multi_modal_projector", True)
-            return torch.cat([x0, x1], dim=1)
+            xb = F.layer_norm(xb, (d,), W[p + "weight"], W[p + "bias"], 1e-6)
+            xb = self.lin(xb, "multi_modal_projector", True)
+            return xb.view(b, 2 * x0.shape[1], -1)
 
         for group in vit_layer_groups(self.VL, par):
             i = group[0]
